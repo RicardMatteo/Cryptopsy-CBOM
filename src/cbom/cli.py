@@ -35,11 +35,21 @@ def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> int:
     return len(observations)
 
 
+def _output_dir_error(output: Path) -> str | None:
+    parent = output.parent
+    if not parent.is_dir():
+        return f"error: output directory {parent} does not exist or is not a directory"
+    return None
+
+
 def _discover(args: argparse.Namespace) -> int:
     for domain in args.domains:
         if not is_valid_host(normalize_host(domain)):
             print(f"error: invalid domain '{domain}'", file=sys.stderr)
             return EXIT_INPUT
+    if (message := _output_dir_error(args.output)):
+        print(message, file=sys.stderr)
+        return EXIT_INPUT
     if args.output.exists() and not args.force:
         print(f"error: {args.output} already exists (use --force to overwrite)", file=sys.stderr)
         return EXIT_USAGE
@@ -58,6 +68,9 @@ def _discover(args: argparse.Namespace) -> int:
 
 
 def _scan(args: argparse.Namespace) -> int:
+    if (message := _output_dir_error(args.output)):
+        print(message, file=sys.stderr)
+        return EXIT_INPUT
     settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout)
     collectors = build_collectors(settings)
     try:
@@ -87,6 +100,9 @@ def _scan(args: argparse.Namespace) -> int:
 
 
 def _export(args: argparse.Namespace) -> int:
+    if (message := _output_dir_error(args.output)):
+        print(message, file=sys.stderr)
+        return EXIT_INPUT
     store = ObservationStore(args.db)
     try:
         if args.run is None:

@@ -108,3 +108,21 @@ def test_discover_rejects_invalid_domain(tmp_path, domain, capsys):
     assert main(["discover", domain, "--output", str(out)]) == 2
     assert "invalid domain" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_missing_output_directory_fails_before_any_work(tmp_path, leaf, capsys):
+    missing = tmp_path / "nope" / "out"
+    targets = tmp_path / "targets.txt"
+    targets.write_text("scope localhost\ntls localhost:1\n")
+    with serve(*leaf) as srv:
+        targets.write_text(f"scope localhost\ntls localhost:{srv.port}\n")
+        assert main(["scan", str(targets), "--db", str(tmp_path / "m.sqlite"),
+                     "--output", str(missing), "--interval", "0"]) == 2
+        assert srv.connections == 0
+    assert not (tmp_path / "m.sqlite").exists()
+    assert "output directory" in capsys.readouterr().err
+    assert main(["discover", "example.com", "--output", str(missing)]) == 2
+    assert "output directory" in capsys.readouterr().err
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(missing)]) == 2
+    assert "output directory" in capsys.readouterr().err
+    assert not (tmp_path / "m.sqlite").exists()
