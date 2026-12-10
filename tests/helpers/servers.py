@@ -52,7 +52,7 @@ def _silent(sock: socket.socket) -> bool:
 
 
 PREAMBLES: dict[str, Callable[[socket.socket], bool]] = {
-    "tls": lambda sock: True, "smtp": _smtp, "imap": _imap,
+    "tls": lambda sock: True, "tls13": lambda sock: True, "smtp": _smtp, "imap": _imap,
     "smtp-plain": _smtp_plain, "silent": _silent}
 
 
@@ -71,7 +71,8 @@ def free_port() -> int:
 @contextmanager
 def serve(cert_pem: Path, key_pem: Path, mode: str = "tls"):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.minimum_version = tls.maximum_version = ssl.TLSVersion.TLSv1_2
+    tls.minimum_version = tls.maximum_version = (
+        ssl.TLSVersion.TLSv1_3 if mode == "tls13" else ssl.TLSVersion.TLSv1_2)
     tls.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")
     tls.load_cert_chain(cert_pem, key_pem)
     preamble = PREAMBLES[mode]

@@ -1,12 +1,18 @@
-import pytest
-from sslyze import ServerHostnameCouldNotBeResolved
+import ssl
+from types import SimpleNamespace
 
-from cbom.collectors.tls import TlsCollector
+import pytest
+from nassl.ephemeral_key_info import OpenSslGroupNameEnum as G
+from sslyze import ServerHostnameCouldNotBeResolved
+from sslyze.plugins.supported_groups_plugin import SupportedGroupsScanResult
+from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum, ScanCommandErrorReasonEnum
+
+from cbom.collectors.tls import TlsCollector, group_observations
 from cbom.core.pacing import ScanSettings
 from cbom.core.model import AssetKind
 from cbom.core.scope import OutOfScopeError, Target
 from helpers.certs import make_leaf_pem
-from helpers.factories import make_ctx
+from helpers.factories import T0, make_ctx
 from helpers.servers import free_port, serve
 
 FAST = ScanSettings(interval_s=0, network_timeout_s=1, network_max_retries=0)
@@ -104,3 +110,63 @@ def test_scan_emits_no_trust_store_deprecation_warning(leaf):
         warnings.simplefilter("always")
         warnings.warn_explicit("Parsed a serial number which wasn't positive", DeprecationWarning, "x.py", 1)
     assert len(after) == 1
+
+
+TARGET = Target("tls", "www.example.com", 443)
+
+
+def groups_attempt(ec, ffdh, pq):
+    return SimpleNamespace(status=ScanCommandAttemptStatusEnum.COMPLETED, error_reason=None,
+                           result=SupportedGroupsScanResult(
+                               supported_elliptic_curve_groups=ec,
+                               rejected_elliptic_curve_groups=None if ec is None else [],
+                               supports_elliptic_curve_key_exchange=bool(ec),
+                               supported_finite_field_dh_groups=ffdh, rejected_finite_field_dh_groups=[],
+                               supported_post_quantum_groups=pq,
+                               rejected_post_quantum_groups=None if pq is None else [],
+                               supports_post_quantum_key_exchange=bool(pq)))
+
+
+def test_groups_are_classified_by_type():
+    obs = {o.key: o for o in group_observations(
+        groups_attempt([G.x25519], [G.ffdhe2048], [G.X25519MLKEM768, G.MLKEM768]), TARGET, T0)}
+    assert {k: (o.attributes["group_type"], o.attributes["pqc"]) for k, o in obs.items()} == {
+        "tls-group:x25519": ("elliptic-curve", "none"), "tls-group:ffdhe2048": ("finite-field-dh", "none"),
+        "tls-group:X25519MLKEM768": ("post-quantum-hybrid", "hybrid"),
+        "tls-group:MLKEM768": ("post-quantum", "pure")}
+    hybrid = obs["tls-group:X25519MLKEM768"]
+    assert hybrid.kind is AssetKind.TLS_GROUP and hybrid.target == TARGET.uri and hybrid.source == "tls.sslyze"
+    assert hybrid.attributes == {"group": "X25519MLKEM768", "group_type": "post-quantum-hybrid", "pqc": "hybrid"}
+    assert hybrid.determined
+
+
+def test_server_without_tls13_reports_no_pq_group():                  # Review Focus 2
+    obs = group_observations(groups_attempt([G.secp256r1], [], None), TARGET, T0)
+    assert [o.key for o in obs] == ["tls-group:secp256r1"]
+
+
+def test_group_command_error_is_undetermined():                       # Review Focus 2
+    attempt = SimpleNamespace(status=ScanCommandAttemptStatusEnum.ERROR, result=None,
+                              error_reason=ScanCommandErrorReasonEnum.CONNECTIVITY_ISSUE)
+    (obs,) = group_observations(attempt, TARGET, T0)
+    assert obs.kind is AssetKind.TLS_GROUP and obs.determined is False
+    assert obs.key == "tls-group:unknown:tls://www.example.com:443"
+    assert obs.attributes["reason"] == "scan command error: CONNECTIVITY_ISSUE"
+
+
+def test_direct_endpoint_reports_key_exchange_groups(leaf):
+    with serve(*leaf) as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    groups = {o.attributes["group"]: o.attributes["pqc"] for o in obs if o.kind is AssetKind.TLS_GROUP}
+    assert {"x25519", "secp256r1"} <= set(groups)
+    assert set(groups.values()) == {"none"}  # TLS 1.2 only: no post-quantum claim
+
+
+@pytest.mark.skipif(ssl.OPENSSL_VERSION_INFO < (3, 5), reason="local OpenSSL < 3.5 has no ML-KEM groups")
+def test_tls13_endpoint_reports_hybrid_groups(leaf):
+    with serve(*leaf, mode="tls13") as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    groups = {o.attributes["group"]: o.attributes["pqc"] for o in obs if o.kind is AssetKind.TLS_GROUP}
+    assert groups["X25519MLKEM768"] == "hybrid"

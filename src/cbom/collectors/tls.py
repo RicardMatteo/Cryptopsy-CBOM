@@ -4,6 +4,7 @@ from datetime import datetime
 from traceback import TracebackException
 
 from cryptography.utils import CryptographyDeprecationWarning
+from nassl.ephemeral_key_info import OpenSslGroupTypeEnum
 from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerHostnameCouldNotBeResolved,
                     ServerNetworkConfiguration, ServerNetworkLocation, ServerScanRequest)
 from sslyze.plugins.scan_commands import ScanCommand
@@ -32,6 +33,13 @@ STARTTLS: dict[str, ProtocolWithOpportunisticTlsEnum | None] = {
 _STARTTLS_NAMES = {ProtocolWithOpportunisticTlsEnum.SMTP: "smtp",
                    ProtocolWithOpportunisticTlsEnum.IMAP: "imap"}
 
+GROUP_TYPES: dict[OpenSslGroupTypeEnum, tuple[str, str]] = {
+    OpenSslGroupTypeEnum.ELLIPTIC_CURVE: ("elliptic-curve", "none"),
+    OpenSslGroupTypeEnum.FINITE_FIELD_DH: ("finite-field-dh", "none"),
+    OpenSslGroupTypeEnum.POST_QUANTUM: ("post-quantum", "pure"),
+    OpenSslGroupTypeEnum.POST_QUANTUM_HYBRID: ("post-quantum-hybrid", "hybrid"),
+}
+
 
 def _trace_text(trace: TracebackException | None) -> str:
     return "".join(trace.format_exception_only()).strip() if trace else "no TLS connectivity"
@@ -39,6 +47,25 @@ def _trace_text(trace: TracebackException | None) -> str:
 
 def _command_error(attempt) -> str:
     return attempt.error_reason.value if attempt.error_reason else "unknown"
+
+
+def group_observations(attempt, target: Target, observed_at: datetime) -> list[Observation]:
+    if attempt.status is ScanCommandAttemptStatusEnum.ERROR:
+        return [undetermined(AssetKind.TLS_GROUP, f"tls-group:unknown:{target.uri}", target.uri, SOURCE,
+                             f"scan command error: {_command_error(attempt)}", observed_at)]
+    if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
+        return []
+    result = attempt.result
+    groups = [*(result.supported_elliptic_curve_groups or []), *result.supported_finite_field_dh_groups,
+              *(result.supported_post_quantum_groups or [])]
+    observations = []
+    for group in groups:
+        group_type, pqc = GROUP_TYPES[group.get_type()]
+        observations.append(Observation(
+            kind=AssetKind.TLS_GROUP, key=f"tls-group:{group.value}", target=target.uri, source=SOURCE,
+            method=Method.DETECTED, observed_at=observed_at,
+            attributes={"group": group.value, "group_type": group_type, "pqc": pqc}))
+    return observations
 
 
 def observations_from_result(result: ServerScanResult, target: Target,
@@ -90,6 +117,7 @@ def observations_from_result(result: ServerScanResult, target: Target,
                                            "openssl_name": a.cipher_suite.openssl_name}
                                           for a in accepted],
                         "starttls": starttls}))
+    observations.extend(group_observations(scan.supported_groups, target, observed_at))
     return observations
 
 
@@ -112,7 +140,7 @@ class TlsCollector:
                 tls_opportunistic_encryption=STARTTLS[target.kind],
                 network_timeout=settings.network_timeout_s,
                 network_max_retries=settings.network_max_retries),
-            scan_commands={ScanCommand.CERTIFICATE_INFO, *VERSION_COMMANDS})
+            scan_commands={ScanCommand.CERTIFICATE_INFO, ScanCommand.SUPPORTED_GROUPS, *VERSION_COMMANDS})
         with warnings.catch_warnings():
             # The bundled trust stores hold certificates with a non-positive serial number;
             # the warning is harmless noise for an inventory. Nothing else is silenced.
