@@ -1,4 +1,5 @@
 """DNS resolution behind a small protocol, so collectors can be tested offline."""
+import base64
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -19,6 +20,7 @@ class DnsAnswer:
     status: DnsStatus
     records: tuple[str, ...] = ()
     error: str | None = None
+    canonical_name: str | None = None
 
 
 class Resolver(Protocol):
@@ -36,6 +38,12 @@ def _format(rdtype: str, rdata) -> str:
         return _host(rdata.exchange)
     if rdtype == "SRV":
         return f"{_host(rdata.target)}:{rdata.port}"
+    if rdtype == "DNSKEY":
+        return f"{rdata.flags} {rdata.protocol} {int(rdata.algorithm)} {base64.b64encode(rdata.key).decode()}"
+    if rdtype == "DS":
+        return f"{rdata.key_tag} {int(rdata.algorithm)} {int(rdata.digest_type)} {rdata.digest.hex()}"
+    if rdtype == "TLSA":
+        return f"{rdata.usage} {rdata.selector} {rdata.mtype} {rdata.cert.hex()}"
     return rdata.to_text()
 
 
@@ -46,7 +54,8 @@ class DnsPythonResolver:
 
     def query(self, name: str, rdtype: str) -> DnsAnswer:
         try:
-            rdatas = list(self._resolver.resolve(name, rdtype))
+            answer = self._resolver.resolve(name, rdtype)
+            rdatas = list(answer)
         except dns.resolver.NXDOMAIN:
             return DnsAnswer(DnsStatus.NXDOMAIN)
         except dns.resolver.NoAnswer:
@@ -55,4 +64,7 @@ class DnsPythonResolver:
             return DnsAnswer(DnsStatus.ERROR, error=str(exc) or type(exc).__name__)
         if rdtype == "MX":
             rdatas.sort(key=lambda r: r.preference)
-        return DnsAnswer(DnsStatus.OK, tuple(_format(rdtype, r) for r in rdatas))
+        canonical = _host(answer.canonical_name)
+        if canonical == name.strip().lower().rstrip("."):
+            canonical = None
+        return DnsAnswer(DnsStatus.OK, tuple(_format(rdtype, r) for r in rdatas), canonical_name=canonical)
