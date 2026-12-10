@@ -1,0 +1,92 @@
+import base64
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+from cbom.collectors.dkim import GENERIC_SELECTORS, DkimCollector, selectors_for
+from cbom.core.model import AssetKind, Method
+from cbom.core.scope import OutOfScopeError, Target
+from cbom.net.dns import DnsAnswer, DnsStatus
+from helpers.factories import make_ctx
+from helpers.fakes import FakeResolver, ok
+
+DOMAIN = Target("dns", "example.com")
+RSA_P = base64.b64encode(rsa.generate_private_key(65537, 2048).public_key().public_bytes(
+    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+ED_P = base64.b64encode(ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(
+    serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+PROTON_MX = {("example.com", "MX"): ok("mail.protonmail.ch", "mailsec.protonmail.ch")}
+PROTON_CNAME = "protonmail.domainkey.d1.domains.proton.ch"
+
+
+def collect(table):
+    return {o.key: o for o in DkimCollector(FakeResolver(table)).collect(DOMAIN, make_ctx([DOMAIN]))}
+
+
+def test_selectors_follow_the_mx_provider():
+    assert selectors_for(["mail.protonmail.ch", "mailsec.protonmail.ch"]) == [
+        "protonmail", "protonmail2", "protonmail3", *GENERIC_SELECTORS]
+    assert selectors_for(["aspmx.l.google.com", "example-com.mail.protection.outlook.com"]) == [
+        "google", "selector1", "selector2", *GENERIC_SELECTORS]
+    assert selectors_for([]) == list(GENERIC_SELECTORS)
+
+
+def test_rsa_key_found_through_cname():
+    record = f"v=DKIM1; k=rsa; p={RSA_P}"
+    obs = collect({**PROTON_MX, ("protonmail._domainkey.example.com", "TXT"): DnsAnswer(
+        DnsStatus.OK, (record,), canonical_name=PROTON_CNAME)})
+    assert list(obs) == ["dkim:example.com:protonmail"]
+    key = obs["dkim:example.com:protonmail"]
+    assert key.kind is AssetKind.DKIM_KEY and key.method is Method.DETECTED and key.determined
+    assert key.target == "dns://example.com" and key.source == "dns.dkim"
+    assert key.attributes == {"domain": "example.com", "selector": "protonmail", "record": record,
+                              "cname": PROTON_CNAME, "revoked": False, "algorithm": "RSA", "size": 2048}
+
+
+def test_ed25519_key():
+    attrs = collect({("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={ED_P}")})[
+        "dkim:example.com:mail"].attributes
+    assert attrs["algorithm"] == "Ed25519" and attrs["size"] == 256 and attrs["cname"] is None
+
+
+def test_empty_p_is_a_revoked_key():
+    attrs = collect({("s1._domainkey.example.com", "TXT"): ok("v=DKIM1; p=")})["dkim:example.com:s1"].attributes
+    assert attrs["revoked"] is True and attrs["size"] is None and attrs["algorithm"] == "RSA"
+
+
+def test_wildcard_apex_txt_is_not_a_dkim_key():                        # Review Focus 1
+    apex = ok("v=spf1 include:_spf.protonmail.ch -all", "google-site-verification=abc")
+    (gap,) = collect({(f"{s}._domainkey.example.com", "TXT"): apex for s in GENERIC_SELECTORS}).values()
+    assert gap.key == "dkim:example.com:unknown-selectors" and gap.determined is False
+
+
+def test_no_selector_found_is_undetermined_with_probed_list():
+    resolver = FakeResolver({**PROTON_MX, ("dkim._domainkey.example.com", "TXT"): DnsAnswer(
+        DnsStatus.ERROR, error="timed out")})
+    (gap,) = DkimCollector(resolver).collect(DOMAIN, make_ctx([DOMAIN]))
+    assert gap.kind is AssetKind.DKIM_KEY
+    assert gap.attributes["reason"] == (
+        "no DKIM key at known selectors (probed: protonmail, protonmail2, protonmail3, "
+        "default, dkim, mail, k1, s1, s2); DNS errors on: dkim")
+    assert [q for q in resolver.queries if q[1] == "TXT"] == [
+        (f"{s}._domainkey.example.com", "TXT") for s in selectors_for(["mail.protonmail.ch"])]
+
+
+def test_unparseable_key_is_undetermined():
+    key = collect({("default._domainkey.example.com", "TXT"): ok("v=DKIM1; k=rsa; p=not-base64!!")})[
+        "dkim:example.com:default"]
+    assert key.determined is False and key.attributes["reason"].startswith("unparseable DKIM public key")
+
+
+def test_guard_is_checked_before_any_query():
+    resolver = FakeResolver({})
+    with pytest.raises(OutOfScopeError):
+        DkimCollector(resolver).collect(DOMAIN, make_ctx([]))
+    assert resolver.queries == []
+
+
+def test_ed25519_key_as_spki_is_accepted():
+    spki = base64.b64encode(ed25519.Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+    attrs = collect({("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={spki}")})[
+        "dkim:example.com:mail"].attributes
+    assert attrs["algorithm"] == "Ed25519" and attrs["size"] == 256
