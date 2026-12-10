@@ -1,0 +1,141 @@
+"""Command line: discover candidate targets, scan the approved ones, export the CBOM."""
+import argparse
+import sys
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from cbom.collectors.mailpolicy import MailPolicyCollector
+from cbom.collectors.tls import TlsCollector
+from cbom.core.collector import Collector, CollectorContext, kinds_of
+from cbom.core.pacing import Pacer, ScanSettings
+from cbom.core.runner import run_scan
+from cbom.core.scope import ScopeGuard, TargetsFileError, _valid_host, normalize_host, parse_targets_file
+from cbom.core.store import ObservationStore, RunInfo
+from cbom.discover import discover, render_targets_file
+from cbom.export.cyclonedx import build_bom, to_json
+from cbom.net.crtsh import fetch_ct_names
+from cbom.net.dns import DnsPythonResolver
+
+EXIT_USAGE = 1
+EXIT_INPUT = 2
+
+
+def build_collectors(settings: ScanSettings) -> list[Collector]:
+    return [TlsCollector(), MailPolicyCollector(DnsPythonResolver(timeout_s=settings.network_timeout_s))]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> int:
+    observations = store.observations(run.run_id)
+    output.write_text(to_json(build_bom(observations, run)), encoding="utf-8")
+    return len(observations)
+
+
+def _discover(args: argparse.Namespace) -> int:
+    for domain in args.domains:
+        if not _valid_host(normalize_host(domain)):
+            print(f"error: invalid domain '{domain}'", file=sys.stderr)
+            return EXIT_INPUT
+    if args.output.exists() and not args.force:
+        print(f"error: {args.output} already exists (use --force to overwrite)", file=sys.stderr)
+        return EXIT_USAGE
+    result = discover(
+        args.domains,
+        resolver=DnsPythonResolver(timeout_s=5.0),
+        ct_lookup=lambda d: fetch_ct_names(d),
+        include_subdomains=not args.no_subdomains,
+    )
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    args.output.write_text(render_targets_file(result, _now()), encoding="utf-8")
+    proposed = sum(c.proposed for c in result.candidates)
+    print(f"{proposed} proposed targets -> {args.output}")
+    return 0
+
+
+def _scan(args: argparse.Namespace) -> int:
+    settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout)
+    collectors = build_collectors(settings)
+    try:
+        text = args.targets.read_text(encoding="utf-8")
+    except OSError as err:
+        print(f"error: cannot read {args.targets}: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        targets_file = parse_targets_file(text, kinds=kinds_of(collectors))
+    except TargetsFileError as err:
+        print(f"{args.targets.name}: {err}", file=sys.stderr)
+        return EXIT_INPUT
+    if not targets_file.targets:
+        print(f"{args.targets.name}: no approved targets", file=sys.stderr)
+        return EXIT_INPUT
+    store = ObservationStore(args.db)
+    try:
+        run = store.start_run(text, _now())
+        ctx = CollectorContext(ScopeGuard(targets_file.targets), settings, _now)
+        summary = run_scan(targets_file.targets, collectors, store, run.run_id, ctx,
+                           Pacer(settings.interval_s))
+        _write_cbom(store, run, args.output)
+    finally:
+        store.close()
+    print(f"{summary.observations} observations ({summary.undetermined} undetermined) -> {args.output}")
+    return 0
+
+
+def _export(args: argparse.Namespace) -> int:
+    store = ObservationStore(args.db)
+    try:
+        if args.run is None:
+            run = store.latest_run()
+            if run is None:
+                print(f"no scan run in {args.db}", file=sys.stderr)
+                return EXIT_USAGE
+        else:
+            run = next((r for r in store.runs() if r.run_id == args.run), None)
+            if run is None:
+                print(f"unknown run {args.run} in {args.db}", file=sys.stderr)
+                return EXIT_USAGE
+        count = _write_cbom(store, run, args.output)
+    finally:
+        store.close()
+    print(f"{count} observations -> {args.output}")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="cbom", description="Cryptographic inventory (CycloneDX 1.6 CBOM).")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("discover", help="write a candidate targets file for review")
+    p.add_argument("domains", nargs="+", metavar="DOMAIN")
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--no-subdomains", action="store_true", help="skip Certificate Transparency lookup")
+    p.add_argument("--force", action="store_true", help="overwrite an existing output file")
+    p.set_defaults(func=_discover)
+
+    p = sub.add_parser("scan", help="scan the targets listed in a reviewed file")
+    p.add_argument("targets", type=Path, metavar="TARGETS_FILE")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--interval", type=float, default=2.0, help="seconds between targets (default 2)")
+    p.add_argument("--timeout", type=int, default=5, help="network timeout in seconds (default 5)")
+    p.set_defaults(func=_scan)
+
+    p = sub.add_parser("export", help="regenerate the CBOM from stored observations")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--run", metavar="RUN_ID")
+    p.set_defaults(func=_export)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command == "scan" and (args.interval < 0 or args.timeout <= 0):
+        parser.error("--interval must be >= 0 and --timeout > 0")
+    return args.func(args)
