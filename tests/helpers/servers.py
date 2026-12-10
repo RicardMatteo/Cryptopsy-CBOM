@@ -1,0 +1,56 @@
+"""Local TLS servers on 127.0.0.1 for collector tests (no external network)."""
+import socket
+import socketserver
+import ssl
+import threading
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+PREAMBLES: dict[str, Callable[[socket.socket], bool]] = {"tls": lambda sock: True}
+
+
+@dataclass
+class LocalServer:
+    port: int
+    connections: int = 0
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextmanager
+def serve(cert_pem: Path, key_pem: Path, mode: str = "tls"):
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = tls.maximum_version = ssl.TLSVersion.TLSv1_2
+    tls.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")
+    tls.load_cert_chain(cert_pem, key_pem)
+    preamble = PREAMBLES[mode]
+    lock = threading.Lock()
+    state = LocalServer(port=0)
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            with lock:
+                state.connections += 1
+            try:
+                if preamble(self.request):
+                    tls.wrap_socket(self.request, server_side=True).recv(1)
+            except (OSError, ssl.SSLError):
+                pass
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        state.port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield state
+        finally:
+            server.shutdown()

@@ -1,0 +1,86 @@
+"""Direct TLS endpoint inventory using sslyze."""
+from datetime import datetime
+
+from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerNetworkConfiguration,
+                    ServerNetworkLocation, ServerScanRequest)
+from sslyze.plugins.scan_commands import ScanCommand
+from sslyze.scanner.models import ServerScanResult, ServerScanStatusEnum
+from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
+
+from cbom.collectors.x509 import certificate_observation
+from cbom.core.collector import CollectorContext
+from cbom.core.model import AssetKind, Method, Observation, undetermined
+from cbom.core.scope import Target
+
+SOURCE = "tls.sslyze"
+
+VERSION_COMMANDS: dict[ScanCommand, str] = {
+    ScanCommand.SSL_2_0_CIPHER_SUITES: "SSLv2",
+    ScanCommand.SSL_3_0_CIPHER_SUITES: "SSLv3",
+    ScanCommand.TLS_1_0_CIPHER_SUITES: "TLSv1.0",
+    ScanCommand.TLS_1_1_CIPHER_SUITES: "TLSv1.1",
+    ScanCommand.TLS_1_2_CIPHER_SUITES: "TLSv1.2",
+    ScanCommand.TLS_1_3_CIPHER_SUITES: "TLSv1.3",
+}
+
+STARTTLS: dict[str, ProtocolWithOpportunisticTlsEnum | None] = {"tls": None}
+_STARTTLS_NAMES = {ProtocolWithOpportunisticTlsEnum.SMTP: "smtp",
+                   ProtocolWithOpportunisticTlsEnum.IMAP: "imap"}
+
+
+def observations_from_result(result: ServerScanResult, target: Target,
+                             observed_at: datetime) -> list[Observation]:
+    endpoint = f"{target.host}:{target.port}"
+    if result.scan_status is not ServerScanStatusEnum.COMPLETED or result.scan_result is None:
+        return [undetermined(AssetKind.PROTOCOL, f"protocol:{endpoint}", target.uri, SOURCE,
+                             "no TLS connectivity", observed_at)]
+    scan = result.scan_result
+    observations: list[Observation] = []
+
+    info = scan.certificate_info
+    if info.status is ScanCommandAttemptStatusEnum.COMPLETED and info.result.certificate_deployments:
+        chain = info.result.certificate_deployments[0].received_certificate_chain
+        for index, cert in enumerate(chain):
+            observations.append(certificate_observation(
+                cert, target=target.uri, source=SOURCE,
+                position="leaf" if index == 0 else "intermediate", observed_at=observed_at))
+
+    starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
+    for command, version in VERSION_COMMANDS.items():
+        attempt = getattr(scan, command.value)
+        if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
+            continue
+        accepted = attempt.result.accepted_cipher_suites
+        if not accepted:
+            continue
+        observations.append(Observation(
+            kind=AssetKind.PROTOCOL, key=f"protocol:{endpoint}:{version}",
+            target=target.uri, source=SOURCE, method=Method.DETECTED, observed_at=observed_at,
+            attributes={"endpoint": endpoint, "version": version,
+                        "cipher_suites": [{"name": a.cipher_suite.name,
+                                           "openssl_name": a.cipher_suite.openssl_name}
+                                          for a in accepted],
+                        "starttls": starttls}))
+    return observations
+
+
+class TlsCollector:
+    name = SOURCE
+    kinds = {"tls": True}
+
+    def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
+        ctx.guard.check(target)
+        settings = ctx.settings
+        request = ServerScanRequest(
+            server_location=ServerNetworkLocation(target.host, target.port),
+            network_configuration=ServerNetworkConfiguration(
+                tls_server_name_indication=target.host,
+                tls_opportunistic_encryption=STARTTLS[target.kind],
+                network_timeout=settings.network_timeout_s,
+                network_max_retries=settings.network_max_retries),
+            scan_commands={ScanCommand.CERTIFICATE_INFO, *VERSION_COMMANDS})
+        scanner = Scanner(per_server_concurrent_connections_limit=1,
+                          concurrent_server_scans_limit=1)
+        scanner.queue_scans([request])
+        (result,) = scanner.get_results()
+        return observations_from_result(result, target, ctx.now())

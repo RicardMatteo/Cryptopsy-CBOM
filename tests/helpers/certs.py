@@ -37,3 +37,8 @@ def write_pem(directory: Path, cert, key) -> tuple[Path, Path]:
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption()))
     return cert_path, key_path
+
+
+def make_leaf_pem(directory: Path, cn: str = "localhost") -> tuple[Path, Path]:
+    """Self-signed leaf for `cn` written as PEM files in `directory`; returns (cert, key) paths."""
+    return write_pem(directory, *make_cert(cn, sans=[cn]))
