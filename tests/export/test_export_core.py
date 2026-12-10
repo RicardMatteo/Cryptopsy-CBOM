@@ -1,0 +1,106 @@
+import json
+
+import pytest
+
+from cbom.core.model import AssetKind, Method, undetermined
+from cbom.export.cyclonedx import build_bom, to_json
+from cbom.export.validate import CbomValidationError, validate_cbom
+from helpers.exportdoc import RUN, component, export_doc, props
+from helpers.factories import T0, make_observation
+
+
+def spf(**overrides):
+    base = dict(kind=AssetKind.MAIL_POLICY, key="spf:example.com", target="dns://example.com",
+                source="dns.mailpolicy", attributes={"policy": "spf", "domain": "example.com",
+                                                     "present": True, "records": ["v=spf1 -all"]})
+    return make_observation(**{**base, **overrides})
+
+
+def test_detected_asset_carries_full_provenance():
+    c = component(export_doc([spf()]), "spf:example.com")
+    assert c["type"] == "cryptographic-asset" and c["name"] == "SPF example.com"
+    assert c["cryptoProperties"] == {"assetType": "protocol", "protocolProperties": {"type": "other"}}
+    p = props(c)
+    assert p["cbom:status"] == ["determined"] and p["cbom:provenance:method"] == ["detected"]
+    assert p["cbom:provenance:confidence"] == ["high"] and p["cbom:provenance:source"] == ["dns.mailpolicy"]
+    assert p["cbom:provenance:observed_at"] == ["2026-12-10T09:00:00+00:00"]
+    assert p["cbom:mail:present"] == ["true"] and p["cbom:mail:record"] == ["v=spf1 -all"]
+    identity = c["evidence"]["identity"][0]
+    assert identity["confidence"] == 1.0 and identity["methods"][0]["technique"] == "dynamic-analysis"
+    assert c["evidence"]["occurrences"] == [{"location": "dns://example.com"}]
+
+
+@pytest.mark.parametrize("method,weak,label,score,technique", [
+    (Method.INFERRED, False, "medium", 0.6, "other"),
+    (Method.INFERRED, True, "low", 0.3, "other"),
+    (Method.DECLARED, False, "low", 0.3, "attestation")])
+def test_non_detected_assets_are_never_presented_as_certain(method, weak, label, score, technique):
+    c = component(export_doc([spf(method=method, weak=weak)]), "spf:example.com")
+    assert props(c)["cbom:provenance:method"] == [method.value]
+    assert props(c)["cbom:provenance:confidence"] == [label]
+    assert c["evidence"]["identity"][0]["confidence"] == score
+    assert c["evidence"]["identity"][0]["methods"][0]["technique"] == technique
+
+
+def test_undetermined_service_is_an_explicit_component():
+    obs = undetermined(AssetKind.SERVICE, "service:smtp://mx.example.com:25", "smtp://mx.example.com:25",
+                       "tls.scanner", "connectivity error: timed out", T0)
+    c = component(export_doc([obs]), "service:smtp://mx.example.com:25")
+    assert c["name"] == "service:smtp://mx.example.com:25"
+    assert c["cryptoProperties"]["protocolProperties"]["type"] == "unknown"
+    assert props(c)["cbom:status"] == ["undetermined"]
+    assert props(c)["cbom:undetermined_reason"] == ["connectivity error: timed out"]
+
+
+def test_undetermined_certificate_stays_schema_valid():
+    obs = undetermined(AssetKind.CERTIFICATE, "cert:unknown:www.example.com:443", "tls://www.example.com:443",
+                       "tls.scanner", "scan command error: timeout", T0)
+    validate_cbom(to_json(build_bom([obs], RUN)))
+    c = component(export_doc([obs]), "cert:unknown:www.example.com:443")
+    assert c["cryptoProperties"] == {"assetType": "certificate"}
+    assert props(c)["cbom:status"] == ["undetermined"]
+
+
+def test_observations_with_same_key_are_merged():
+    later = T0.replace(hour=10)
+    doc = export_doc([spf(), spf(target="dns://example.com", source="manual", observed_at=later)])
+    assert [c["bom-ref"] for c in doc["components"]] == ["spf:example.com"]
+    assert sorted(props(doc["components"][0])["cbom:provenance:source"]) == ["dns.mailpolicy", "manual"]
+    assert props(doc["components"][0])["cbom:provenance:observed_at"] == ["2026-12-10T10:00:00+00:00"]
+
+
+def test_primary_observation_is_the_most_confident_regardless_of_order():
+    declared = spf(method=Method.DECLARED, source="manual")
+    for order in ([spf(), declared], [declared, spf()]):
+        c = component(export_doc(order), "spf:example.com")
+        assert props(c)["cbom:provenance:method"] == ["detected"]
+        assert props(c)["cbom:provenance:confidence"] == ["high"]
+
+
+def test_dmarc_without_policy_tag_is_valid():
+    obs = spf(key="dmarc:example.com", attributes={"policy": "dmarc", "domain": "example.com",
+                                                   "present": True, "records": ["v=DMARC1"],
+                                                   "dmarc_policy": None})
+    validate_cbom(to_json(build_bom([obs], RUN)))
+    assert "cbom:dmarc:policy" not in props(component(export_doc([obs]), "dmarc:example.com"))
+
+
+def test_dmarc_policy_is_exported():
+    obs = spf(key="dmarc:example.com", attributes={"policy": "dmarc", "domain": "example.com",
+                                                   "present": True, "records": ["v=DMARC1; p=reject"],
+                                                   "dmarc_policy": "reject"})
+    assert props(component(export_doc([obs]), "dmarc:example.com"))["cbom:dmarc:policy"] == ["reject"]
+
+
+def test_output_is_valid_cyclonedx_1_6():
+    text = to_json(build_bom([spf()], RUN))
+    validate_cbom(text)
+    doc = json.loads(text)
+    assert doc["specVersion"] == "1.6"
+    assert doc["metadata"]["tools"]["components"][0]["name"] == "cbom"
+    assert {"name": "cbom:run_id", "value": "run-1"} in doc["metadata"]["properties"]
+
+
+def test_validator_rejects_invalid_document():
+    with pytest.raises(CbomValidationError):
+        validate_cbom('{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "bogus", "name": "x"}]}')

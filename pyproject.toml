@@ -10,7 +10,7 @@ dependencies = [
     "sslyze>=7,<8",
     "cryptography>=42",
     "dnspython>=2.6,<3",
-    "cyclonedx-python-lib[json-validation]",
+    "cyclonedx-python-lib[json-validation]>=11,<12",
 ]
 
 [project.optional-dependencies]
