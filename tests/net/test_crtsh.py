@@ -1,5 +1,6 @@
+import http.client
 from pathlib import Path
-from cbom.net.crtsh import CtResult, HttpResponse, fetch_ct_names, parse_ct_json
+from cbom.net.crtsh import CtResult, HttpResponse, fetch_ct_names, parse_ct_json, urllib_get
 
 DATA = (Path(__file__).parent.parent / "data" / "crtsh_example.com.json").read_bytes()
 EXPECTED = frozenset({"example.com", "www.example.com", "api.example.com", "*.example.com"})
@@ -44,3 +45,10 @@ def test_non_retryable_status_fails_immediately():
     slept, (http_get, calls) = [], scripted(HttpResponse(404))
     assert fetch_ct_names("example.com", http_get=http_get, sleep=slept.append).error == "crt.sh unavailable: HTTP 404"
     assert slept == [] and len(calls) == 1
+
+def test_truncated_body_is_a_retryable_network_failure(monkeypatch):
+    def truncated(request, timeout):
+        raise http.client.IncompleteRead(b"[{", 100)
+    monkeypatch.setattr("urllib.request.urlopen", truncated)
+    response = urllib_get("https://crt.sh/?q=x", 1.0)
+    assert response.status == 0 and response.error

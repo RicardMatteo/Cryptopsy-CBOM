@@ -1,4 +1,5 @@
 """crt.sh Certificate Transparency client, with an injectable HTTP getter for offline tests."""
+import http.client
 import json
 import time
 import urllib.error
@@ -28,7 +29,7 @@ def urllib_get(url: str, timeout_s: float) -> HttpResponse:
             return HttpResponse(response.status, response.read())
     except urllib.error.HTTPError as exc:
         return HttpResponse(exc.code, error=str(exc))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", None) or exc
         return HttpResponse(0, error=str(reason) or type(exc).__name__)
 
