@@ -1,5 +1,9 @@
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from cbom.core.model import AssetKind, Method, Observation
+from cbom.core.collector import CollectorContext
+from cbom.core.pacing import ScanSettings
+from cbom.core.scope import ScopeGuard, Target
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 
@@ -11,3 +15,7 @@ def make_observation(**overrides) -> Observation:
     return Observation(**fields)
 
 KINDS = {"tls": True, "smtp": True, "imap": True, "dns": False}
+
+
+def make_ctx(approved: Iterable[Target], settings: ScanSettings = ScanSettings(interval_s=0)) -> CollectorContext:
+    return CollectorContext(guard=ScopeGuard(approved), settings=settings, now=lambda: T0)
