@@ -23,7 +23,7 @@ def test_direct_tls_endpoint(leaf):
         obs = TlsCollector().collect(target, make_ctx([target]))
     protos = [o for o in obs if o.kind is AssetKind.PROTOCOL]
     assert [p.attributes["version"] for p in protos] == ["TLSv1.2"]
-    assert protos[0].key == f"protocol:localhost:{srv.port}:TLSv1.2"
+    assert protos[0].key == f"protocol:tls://localhost:{srv.port}:TLSv1.2"
     assert protos[0].attributes == {"endpoint": f"localhost:{srv.port}", "version": "TLSv1.2", "starttls": None,
         "cipher_suites": [{"name": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
                            "openssl_name": "ECDHE-RSA-AES128-GCM-SHA256"}]}
@@ -47,6 +47,7 @@ def test_starttls_endpoint(leaf, kind):
     protos = [o for o in obs if o.kind is AssetKind.PROTOCOL]
     assert [(p.attributes["version"], p.attributes["starttls"]) for p in protos] == [("TLSv1.2", kind)]
     assert any(o.kind is AssetKind.CERTIFICATE for o in obs)
+    assert [p.key for p in protos] == [f"protocol:{target.uri}:TLSv1.2"]  # kind is part of the key
 
 
 @pytest.mark.parametrize("mode", ["closed", "silent", "smtp-plain"])

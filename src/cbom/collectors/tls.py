@@ -72,7 +72,7 @@ def observations_from_result(result: ServerScanResult, target: Target,
         attempt = getattr(scan, command.value)
         if attempt.status is ScanCommandAttemptStatusEnum.ERROR:
             observations.append(undetermined(
-                AssetKind.PROTOCOL, f"protocol:{endpoint}:{version}", target.uri, SOURCE,
+                AssetKind.PROTOCOL, f"protocol:{target.uri}:{version}", target.uri, SOURCE,
                 f"scan command error: {_command_error(attempt)}", observed_at))
             continue
         if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
@@ -81,7 +81,7 @@ def observations_from_result(result: ServerScanResult, target: Target,
         if not accepted:
             continue
         observations.append(Observation(
-            kind=AssetKind.PROTOCOL, key=f"protocol:{endpoint}:{version}",
+            kind=AssetKind.PROTOCOL, key=f"protocol:{target.uri}:{version}",
             target=target.uri, source=SOURCE, method=Method.DETECTED, observed_at=observed_at,
             attributes={"endpoint": endpoint, "version": version,
                         "cipher_suites": [{"name": a.cipher_suite.name,
