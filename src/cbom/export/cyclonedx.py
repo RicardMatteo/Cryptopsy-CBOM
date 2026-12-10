@@ -135,6 +135,46 @@ def _tls_group(obs: Observation) -> list[Component]:
     return [comp]
 
 
+def _dnssec_zone(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"DNSSEC {attrs['domain']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(type=ProtocolPropertiesType.OTHER)))
+    comp.properties.add(_prop("dnssec:present", "true" if attrs.get("present") else "false"))
+    ds_records = attrs.get("ds_records")
+    # A failed DS lookup is not an absent DS: keep the three states apart.
+    status = "undetermined" if ds_records is None else "present" if ds_records else "absent"
+    comp.properties.add(_prop("dnssec:ds_status", status))
+    for record in ds_records or []:
+        comp.properties.add(_prop("dnssec:ds", record))
+    return [comp]
+
+
+def _dnssec_key(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    algo_ref = f"dnssec-alg:{attrs['algorithm']}"
+    key = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET,
+        name=f"DNSKEY {attrs['domain']} {attrs['role']} {attrs['key_tag']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+            related_crypto_material_properties=RelatedCryptoMaterialProperties(
+                type=RelatedCryptoMaterialType.PUBLIC_KEY, size=attrs.get("size"),
+                algorithm_ref=BomRef(algo_ref))))
+    key.properties.add(_prop("dnssec:key_tag", str(attrs["key_tag"])))
+    key.properties.add(_prop("dnssec:role", attrs["role"]))
+    key.properties.add(_prop("dnssec:flags", str(attrs["flags"])))
+    algorithm = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=attrs["algorithm_name"], bom_ref=algo_ref,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.ALGORITHM,
+            algorithm_properties=AlgorithmProperties(primitive=CryptoPrimitive.SIGNATURE)))
+    algorithm.properties.add(_prop("dnssec:algorithm", str(attrs["algorithm"])))
+    return [key, algorithm]
+
+
 _UNDETERMINED_ASSET: dict[AssetKind, CryptoAssetType] = {
     AssetKind.CERTIFICATE: CryptoAssetType.CERTIFICATE,
     AssetKind.TLS_GROUP: CryptoAssetType.ALGORITHM,
@@ -164,6 +204,8 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.CERTIFICATE: _certificate,
     AssetKind.PROTOCOL: _protocol,
     AssetKind.TLS_GROUP: _tls_group,
+    AssetKind.DNSSEC_ZONE: _dnssec_zone,
+    AssetKind.DNSSEC_KEY: _dnssec_key,
 }
 
 

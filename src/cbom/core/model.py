@@ -25,6 +25,8 @@ class AssetKind(StrEnum):
     MAIL_POLICY = "mail-policy"
     SERVICE = "service"
     TLS_GROUP = "tls-group"
+    DNSSEC_ZONE = "dnssec-zone"
+    DNSSEC_KEY = "dnssec-key"
 
 
 def confidence_for(method: Method, *, weak: bool = False) -> Confidence:

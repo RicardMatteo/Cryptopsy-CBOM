@@ -1,0 +1,80 @@
+from cbom.core.model import AssetKind, undetermined
+from cbom.export.cyclonedx import build_bom, to_json
+from cbom.export.validate import validate_cbom
+from helpers.dnsdata import DS
+from helpers.exportdoc import RUN, component, export_doc, props
+from helpers.factories import T0, make_observation
+
+
+def zone(present=True, ds_records=(DS,)):
+    return make_observation(kind=AssetKind.DNSSEC_ZONE, key="dnssec:example.com", target="dns://example.com",
+                            source="dns.dnssec",
+                            attributes={"domain": "example.com", "present": present,
+                                        "ds_records": None if ds_records is None else list(ds_records)})
+
+
+def dnskey(flags=257, tag=2371, algorithm=13, name="ECDSAP256SHA256", size=256):
+    return make_observation(kind=AssetKind.DNSSEC_KEY, key=f"dnskey:example.com:{algorithm}:{tag}",
+                            target="dns://example.com", source="dns.dnssec",
+                            attributes={"domain": "example.com", "flags": flags, "algorithm": algorithm,
+                                        "algorithm_name": name, "key_tag": tag,
+                                        "role": "KSK" if flags & 1 else "ZSK", "size": size})
+
+
+def test_signed_zone_with_ds():
+    c = component(export_doc([zone()]), "dnssec:example.com")
+    assert c["name"] == "DNSSEC example.com"
+    assert c["cryptoProperties"] == {"assetType": "protocol", "protocolProperties": {"type": "other"}}
+    p = props(c)
+    assert p["cbom:dnssec:present"] == ["true"] and p["cbom:dnssec:ds_status"] == ["present"]
+    assert p["cbom:dnssec:ds"] == [DS]
+
+
+def test_unsigned_zone_is_a_determined_absence():                       # Review Focus 3
+    p = props(component(export_doc([zone(present=False, ds_records=())]), "dnssec:example.com"))
+    assert p["cbom:status"] == ["determined"] and p["cbom:dnssec:present"] == ["false"]
+    assert p["cbom:dnssec:ds_status"] == ["absent"] and "cbom:dnssec:ds" not in p
+
+
+def test_dnskeys_share_one_algorithm_component():
+    observations = [dnskey(), dnskey(flags=256, tag=2370)]
+    validate_cbom(to_json(build_bom(observations, RUN)))
+    doc = export_doc(observations)
+    ksk = component(doc, "dnskey:example.com:13:2371")
+    assert ksk["name"] == "DNSKEY example.com KSK 2371"
+    assert ksk["cryptoProperties"] == {"assetType": "related-crypto-material", "relatedCryptoMaterialProperties": {
+        "type": "public-key", "size": 256, "algorithmRef": "dnssec-alg:13"}}
+    assert props(ksk)["cbom:dnssec:role"] == ["KSK"] and props(ksk)["cbom:dnssec:key_tag"] == ["2371"]
+    assert props(ksk)["cbom:dnssec:flags"] == ["257"]
+    assert props(component(doc, "dnskey:example.com:13:2370"))["cbom:dnssec:role"] == ["ZSK"]
+    assert [c["bom-ref"] for c in doc["components"]].count("dnssec-alg:13") == 1
+    algo = component(doc, "dnssec-alg:13")
+    assert algo["name"] == "ECDSAP256SHA256"
+    assert algo["cryptoProperties"] == {"assetType": "algorithm", "algorithmProperties": {"primitive": "signature"}}
+    assert props(algo)["cbom:dnssec:algorithm"] == ["13"]
+
+
+def test_dnskey_of_unknown_algorithm_has_no_size():
+    c = component(export_doc([dnskey(algorithm=253, name="ALG253", size=None, tag=1234)]),
+                  "dnskey:example.com:253:1234")
+    assert c["cryptoProperties"]["relatedCryptoMaterialProperties"] == {
+        "type": "public-key", "algorithmRef": "dnssec-alg:253"}
+
+
+def test_dns_errors_are_explicit_gaps():                                # Review Focus 3
+    gap = undetermined(AssetKind.DNSSEC_ZONE, "dnssec:example.com", "dns://example.com", "dns.dnssec",
+                       "DNS error: timed out", T0)
+    p = props(component(export_doc([gap]), "dnssec:example.com"))
+    assert p["cbom:status"] == ["undetermined"] and p["cbom:undetermined_reason"] == ["DNS error: timed out"]
+    p = props(component(export_doc([zone(ds_records=None)]), "dnssec:example.com"))
+    assert p["cbom:dnssec:ds_status"] == ["undetermined"]
+
+
+def test_non_apex_zone_gap_is_explicit_and_schema_valid():
+    gap = undetermined(AssetKind.DNSSEC_ZONE, "dnssec:www.example.com", "dns://www.example.com",
+                       "dns.dnssec", "not a zone apex", T0)
+    validate_cbom(to_json(build_bom([gap], RUN)))
+    c = component(export_doc([gap]), "dnssec:www.example.com")
+    p = props(c)
+    assert p["cbom:status"] == ["undetermined"] and p["cbom:undetermined_reason"] == ["not a zone apex"]
+    assert "cbom:dnssec:present" not in p       # never rendered as an unsigned zone
