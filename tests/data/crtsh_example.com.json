@@ -1,0 +1,8 @@
+[
+  {"id": 1, "common_name": "www.example.com", "name_value": "example.com\nwww.example.com"},
+  {"id": 2, "common_name": "API.example.com", "name_value": "API.Example.com"},
+  {"id": 3, "common_name": "*.example.com", "name_value": "*.example.com"},
+  {"id": 4, "common_name": "hostmaster@example.com", "name_value": "hostmaster@example.com"},
+  {"id": 5, "common_name": "example.com.evil.org", "name_value": "example.com.evil.org"},
+  {"id": 6, "common_name": "www.example.com", "name_value": "www.example.com."}
+]
