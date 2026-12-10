@@ -1,11 +1,15 @@
 import pytest
+from sslyze import ServerHostnameCouldNotBeResolved
 
 from cbom.collectors.tls import TlsCollector
+from cbom.core.pacing import ScanSettings
 from cbom.core.model import AssetKind
 from cbom.core.scope import OutOfScopeError, Target
 from helpers.certs import make_leaf_pem
 from helpers.factories import make_ctx
 from helpers.servers import free_port, serve
+
+FAST = ScanSettings(interval_s=0, network_timeout_s=1, network_max_retries=0)
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +39,37 @@ def test_guard_is_checked_before_connecting(leaf):
     assert srv.connections == 0
 
 
-def test_unreachable_endpoint_is_undetermined():
-    target = Target("tls", "localhost", free_port())
-    obs = TlsCollector().collect(target, make_ctx([target]))
-    assert len(obs) == 1 and not obs[0].determined and obs[0].kind is AssetKind.PROTOCOL
+@pytest.mark.parametrize("kind", ["smtp", "imap"])
+def test_starttls_endpoint(leaf, kind):
+    with serve(*leaf, mode=kind) as srv:
+        target = Target(kind, "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    protos = [o for o in obs if o.kind is AssetKind.PROTOCOL]
+    assert [(p.attributes["version"], p.attributes["starttls"]) for p in protos] == [("TLSv1.2", kind)]
+    assert any(o.kind is AssetKind.CERTIFICATE for o in obs)
+
+
+@pytest.mark.parametrize("mode", ["closed", "silent", "smtp-plain"])
+def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
+    def run(port):
+        target = Target("smtp", "localhost", port)
+        return target, TlsCollector().collect(target, make_ctx([target], FAST))
+    if mode == "closed":
+        target, obs = run(free_port())
+    else:
+        with serve(*leaf, mode=mode) as srv:
+            target, obs = run(srv.port)
+    assert len(obs) == 1
+    assert obs[0].kind is AssetKind.SERVICE and obs[0].determined is False
+    assert obs[0].key == f"service:{target.uri}"
+    assert obs[0].attributes["reason"].startswith("connectivity error: ")
+
+
+def test_unresolvable_host_is_undetermined(monkeypatch):
+    def unresolvable(*args, **kwargs):
+        raise ServerHostnameCouldNotBeResolved("nope")
+    monkeypatch.setattr("cbom.collectors.tls.ServerNetworkLocation", unresolvable)
+    target = Target("tls", "gone.example.com", 443)
+    (obs,) = TlsCollector().collect(target, make_ctx([target]))
+    assert obs.kind is AssetKind.SERVICE and obs.key == f"service:{target.uri}"
+    assert obs.determined is False and obs.attributes["reason"].startswith("DNS resolution failed: ")

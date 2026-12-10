@@ -8,7 +8,52 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-PREAMBLES: dict[str, Callable[[socket.socket], bool]] = {"tls": lambda sock: True}
+SILENT_TIMEOUT_S = 3
+
+
+def _readline(sock: socket.socket) -> bytes:
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = sock.recv(1)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _smtp(sock: socket.socket) -> bool:
+    sock.sendall(b"220 localhost ESMTP\r\n")
+    _readline(sock)  # EHLO
+    sock.sendall(b"250-localhost\r\n250 STARTTLS\r\n")
+    _readline(sock)  # STARTTLS
+    sock.sendall(b"220 Ready\r\n")
+    return True
+
+
+def _imap(sock: socket.socket) -> bool:
+    sock.sendall(b"* OK IMAP4rev1 ready\r\n")
+    _readline(sock)  # . STARTTLS
+    sock.sendall(b". OK Begin TLS\r\n")
+    return True
+
+
+def _smtp_plain(sock: socket.socket) -> bool:
+    sock.sendall(b"220 localhost ESMTP\r\n")
+    _readline(sock)  # EHLO
+    sock.sendall(b"250 localhost\r\n")
+    return False
+
+
+def _silent(sock: socket.socket) -> bool:
+    sock.settimeout(SILENT_TIMEOUT_S)
+    while sock.recv(1024):
+        pass
+    return False
+
+
+PREAMBLES: dict[str, Callable[[socket.socket], bool]] = {
+    "tls": lambda sock: True, "smtp": _smtp, "imap": _imap,
+    "smtp-plain": _smtp_plain, "silent": _silent}
 
 
 @dataclass

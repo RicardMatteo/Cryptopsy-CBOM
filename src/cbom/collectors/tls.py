@@ -1,10 +1,11 @@
 """Direct TLS endpoint inventory using sslyze."""
 from datetime import datetime
+from traceback import TracebackException
 
-from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerNetworkConfiguration,
-                    ServerNetworkLocation, ServerScanRequest)
+from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerHostnameCouldNotBeResolved,
+                    ServerNetworkConfiguration, ServerNetworkLocation, ServerScanRequest)
 from sslyze.plugins.scan_commands import ScanCommand
-from sslyze.scanner.models import ServerScanResult, ServerScanStatusEnum
+from sslyze.scanner.models import ServerConnectivityStatusEnum, ServerScanResult, ServerScanStatusEnum
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
 
 from cbom.collectors.x509 import certificate_observation
@@ -23,22 +24,38 @@ VERSION_COMMANDS: dict[ScanCommand, str] = {
     ScanCommand.TLS_1_3_CIPHER_SUITES: "TLSv1.3",
 }
 
-STARTTLS: dict[str, ProtocolWithOpportunisticTlsEnum | None] = {"tls": None}
+STARTTLS: dict[str, ProtocolWithOpportunisticTlsEnum | None] = {
+    "tls": None, "smtp": ProtocolWithOpportunisticTlsEnum.SMTP,
+    "imap": ProtocolWithOpportunisticTlsEnum.IMAP}
 _STARTTLS_NAMES = {ProtocolWithOpportunisticTlsEnum.SMTP: "smtp",
                    ProtocolWithOpportunisticTlsEnum.IMAP: "imap"}
+
+
+def _trace_text(trace: TracebackException | None) -> str:
+    return "".join(trace.format_exception_only()).strip() if trace else "no TLS connectivity"
+
+
+def _command_error(attempt) -> str:
+    return attempt.error_reason.value if attempt.error_reason else "unknown"
 
 
 def observations_from_result(result: ServerScanResult, target: Target,
                              observed_at: datetime) -> list[Observation]:
     endpoint = f"{target.host}:{target.port}"
-    if result.scan_status is not ServerScanStatusEnum.COMPLETED or result.scan_result is None:
-        return [undetermined(AssetKind.PROTOCOL, f"protocol:{endpoint}", target.uri, SOURCE,
-                             "no TLS connectivity", observed_at)]
+    if (result.connectivity_status is ServerConnectivityStatusEnum.ERROR
+            or result.scan_status is not ServerScanStatusEnum.COMPLETED or result.scan_result is None):
+        return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
+                             f"connectivity error: {_trace_text(result.connectivity_error_trace)}",
+                             observed_at)]
     scan = result.scan_result
     observations: list[Observation] = []
 
     info = scan.certificate_info
-    if info.status is ScanCommandAttemptStatusEnum.COMPLETED and info.result.certificate_deployments:
+    if info.status is ScanCommandAttemptStatusEnum.ERROR:
+        observations.append(undetermined(
+            AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE,
+            f"scan command error: {_command_error(info)}", observed_at))
+    elif info.status is ScanCommandAttemptStatusEnum.COMPLETED and info.result.certificate_deployments:
         chain = info.result.certificate_deployments[0].received_certificate_chain
         for index, cert in enumerate(chain):
             observations.append(certificate_observation(
@@ -48,6 +65,11 @@ def observations_from_result(result: ServerScanResult, target: Target,
     starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
     for command, version in VERSION_COMMANDS.items():
         attempt = getattr(scan, command.value)
+        if attempt.status is ScanCommandAttemptStatusEnum.ERROR:
+            observations.append(undetermined(
+                AssetKind.PROTOCOL, f"protocol:{endpoint}:{version}", target.uri, SOURCE,
+                f"scan command error: {_command_error(attempt)}", observed_at))
+            continue
         if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
             continue
         accepted = attempt.result.accepted_cipher_suites
@@ -66,13 +88,18 @@ def observations_from_result(result: ServerScanResult, target: Target,
 
 class TlsCollector:
     name = SOURCE
-    kinds = {"tls": True}
+    kinds = {"tls": True, "smtp": True, "imap": True}
 
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
         settings = ctx.settings
+        try:
+            location = ServerNetworkLocation(target.host, target.port)
+        except ServerHostnameCouldNotBeResolved as exc:
+            return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
+                                 f"DNS resolution failed: {exc}", ctx.now())]
         request = ServerScanRequest(
-            server_location=ServerNetworkLocation(target.host, target.port),
+            server_location=location,
             network_configuration=ServerNetworkConfiguration(
                 tls_server_name_indication=target.host,
                 tls_opportunistic_encryption=STARTTLS[target.kind],
