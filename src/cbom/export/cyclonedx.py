@@ -140,7 +140,9 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
 
 
 def _decorate(comp: Component, primary: Observation, evidence: Sequence[Observation]) -> None:
-    score = CONFIDENCE_SCORE[primary.confidence]
+    # An undetermined observation is a gap, not a finding: never report it with certainty.
+    confidence = primary.confidence if primary.determined else Confidence.LOW
+    score = CONFIDENCE_SCORE[confidence]
     comp.evidence = ComponentEvidence(
         identity=[Identity(
             field=IdentityField.NAME, confidence=score,
@@ -150,7 +152,7 @@ def _decorate(comp: Component, primary: Observation, evidence: Sequence[Observat
     if not primary.determined:
         comp.properties.add(_prop("undetermined_reason", str(primary.attributes.get("reason", ""))))
     comp.properties.add(_prop("provenance:method", primary.method.value))
-    comp.properties.add(_prop("provenance:confidence", primary.confidence.value))
+    comp.properties.add(_prop("provenance:confidence", confidence.value))
     for source in sorted({o.source for o in evidence}):
         comp.properties.add(_prop("provenance:source", source))
     comp.properties.add(_prop("provenance:observed_at",

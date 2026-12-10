@@ -112,3 +112,14 @@ def test_reexport_of_the_same_run_is_byte_identical():
     doc = json.loads(first)
     assert doc["serialNumber"] == "urn:uuid:01234567-89ab-cdef-0123-456789abcdef"
     assert doc["metadata"]["timestamp"].startswith("2026-12-10T09:00:00")
+
+
+def test_undetermined_component_is_reported_with_low_confidence():
+    obs = undetermined(AssetKind.SERVICE, "service:smtp://mx.example.com:25", "smtp://mx.example.com:25",
+                       "tls.sslyze", "connectivity error: timed out", T0)
+    c = component(export_doc([obs]), obs.key)
+    p = props(c)
+    assert p["cbom:provenance:confidence"] == ["low"] and p["cbom:provenance:method"] == ["detected"]
+    assert p["cbom:status"] == ["undetermined"]
+    identity = c["evidence"]["identity"][0]
+    assert identity["confidence"] == 0.3 and identity["methods"][0]["confidence"] == 0.3
