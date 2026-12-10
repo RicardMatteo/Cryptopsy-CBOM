@@ -3,7 +3,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-_LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
 def normalize_host(host: str) -> str:
@@ -11,8 +11,8 @@ def normalize_host(host: str) -> str:
     return host.strip().lower().rstrip(".")
 
 
-def _valid_host(host: str) -> bool:
-    return bool(host) and all(_LABEL.match(label) for label in host.split("."))
+def is_valid_host(host: str) -> bool:
+    return bool(host) and all(_LABEL.fullmatch(label) for label in host.split("."))
 
 
 @dataclass(frozen=True, order=True)
@@ -66,7 +66,7 @@ def parse_targets_file(text: str, *, kinds: Mapping[str, bool]) -> TargetsFile:
         if len(parts) != 2:
             raise TargetsFileError(line_no, "expected 'scope <domain>'")
         domain = normalize_host(parts[1])
-        if not _valid_host(domain):
+        if not is_valid_host(domain):
             raise TargetsFileError(line_no, f"invalid host '{parts[1]}'")
         if domain not in scope:
             scope.append(domain)
@@ -93,7 +93,7 @@ def parse_targets_file(text: str, *, kinds: Mapping[str, bool]) -> TargetsFile:
         elif kinds[kind]:
             raise TargetsFileError(line_no, f"port required for {kind}")
         host = normalize_host(host)
-        if not _valid_host(host):
+        if not is_valid_host(host):
             raise TargetsFileError(line_no, f"invalid host '{address.partition(':')[0]}'")
         if not in_scope(host, scope):
             raise TargetsFileError(line_no, f"out of scope: {host} (scope: {', '.join(scope)})")

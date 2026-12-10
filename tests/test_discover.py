@@ -62,3 +62,26 @@ def test_null_mx_and_invalid_srv_records_are_skipped():
     assert not [c for c in result.candidates if c.kind in ("smtp", "imap") and c.proposed]
     assert all(c.host for c in result.candidates)
     parse_targets_file(render_targets_file(result, T0), kinds=KINDS)
+
+
+import json as _json
+import pytest as _pytest
+from cbom.net.crtsh import parse_ct_json
+
+_SEPARATORS = {"cr": "\r", "vt": "\x0b", "nel": "\x85", "ls": " "}
+
+
+@_pytest.mark.parametrize("sep", _SEPARATORS.values(), ids=_SEPARATORS.keys())
+def test_ct_line_separator_injection_cannot_add_scope_or_targets(sep):
+    evil = f"a{sep}scope evil.org{sep}tls evil.org:443{sep}#.example.com"
+    body = _json.dumps([{"name_value": evil}, {"name_value": "www.example.com"}]).encode()
+    names = parse_ct_json(body, "example.com")
+    assert names == frozenset({"www.example.com"})
+    # Defence in depth: even if such a name reached discover, rendering must neutralise it.
+    ct = lambda domain: CtResult(frozenset({evil, "www.example.com"}), None)
+    result = discover(["example.com"], resolver=RESOLVER, ct_lookup=ct)
+    text = render_targets_file(result, T0)
+    parsed = parse_targets_file(text, kinds=KINDS)
+    assert parsed.scope == ("example.com",)
+    assert all(t.host.endswith("example.com") for t in parsed.targets)
+    assert len(text.splitlines()) == len(text.split("\n")) - 1  # no stray separators

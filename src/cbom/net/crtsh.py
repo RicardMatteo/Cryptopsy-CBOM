@@ -1,6 +1,7 @@
 """crt.sh Certificate Transparency client, with an injectable HTTP getter for offline tests."""
 import http.client
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +35,9 @@ def urllib_get(url: str, timeout_s: float) -> HttpResponse:
         return HttpResponse(0, error=str(reason) or type(exc).__name__)
 
 
+_NAME_CHARS = re.compile(r"[a-z0-9.*-]+")
+
+
 @dataclass(frozen=True)
 class CtResult:
     names: frozenset[str]
@@ -54,7 +58,7 @@ def parse_ct_json(body: bytes, domain: str) -> frozenset[str]:
         value = entry.get("name_value", "") if isinstance(entry, dict) else ""
         for raw in str(value).split("\n"):
             name = normalize_host(raw)
-            if name and "@" not in name and in_scope(name, [domain]):
+            if name and _NAME_CHARS.fullmatch(name) and in_scope(name, [domain]):
                 names.add(name)
     return frozenset(names)
 

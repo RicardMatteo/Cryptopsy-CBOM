@@ -3,7 +3,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from cbom.core.scope import _valid_host, in_scope, normalize_host
+from cbom.core.scope import is_valid_host, in_scope, normalize_host
 from cbom.net.crtsh import CtResult
 from cbom.net.dns import DnsStatus, Resolver
 
@@ -45,7 +45,7 @@ def _service_candidates(resolver, domain, scope, rdtype, query_name, kind, defau
         if not host:  # null MX / SRV target "."
             continue
         origin = f"{label} {domain}"
-        if not _valid_host(host):
+        if not is_valid_host(host):
             yield Candidate(kind, host, port, origin, False, "invalid host name")
         elif in_scope(host, scope):
             yield Candidate(kind, host, port, origin, True)
@@ -80,7 +80,7 @@ def discover(
             origin = origins[name]
             if name.startswith("*"):
                 add(Candidate("tls", name, 443, origin, False, "wildcard name from crt.sh, not scannable"))
-            elif not _valid_host(name):
+            elif not is_valid_host(name):
                 add(Candidate("tls", name, 443, origin, False, "invalid host name"))
             elif _resolves(resolver, name):
                 add(Candidate("tls", name, 443, origin, True))
@@ -95,11 +95,13 @@ def discover(
 
 
 def _address(candidate: Candidate) -> str:
-    return candidate.host if candidate.port is None else f"{candidate.host}:{candidate.port}"
+    host = _one_line(candidate.host)
+    return host if candidate.port is None else f"{host}:{candidate.port}"
 
 
 def _one_line(text: str) -> str:
-    return " ".join(text.split())
+    """Escape every non-printable-ASCII character so no line separator can be emitted."""
+    return " ".join(ascii(text)[1:-1].split())
 
 
 def render_targets_file(result: DiscoveryResult, generated_at: datetime) -> str:

@@ -10,7 +10,7 @@ from cbom.collectors.tls import TlsCollector
 from cbom.core.collector import Collector, CollectorContext, kinds_of
 from cbom.core.pacing import Pacer, ScanSettings
 from cbom.core.runner import run_scan
-from cbom.core.scope import ScopeGuard, TargetsFileError, _valid_host, normalize_host, parse_targets_file
+from cbom.core.scope import ScopeGuard, TargetsFileError, is_valid_host, normalize_host, parse_targets_file
 from cbom.core.store import ObservationStore, RunInfo
 from cbom.discover import discover, render_targets_file
 from cbom.export.cyclonedx import build_bom, to_json
@@ -37,7 +37,7 @@ def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> int:
 
 def _discover(args: argparse.Namespace) -> int:
     for domain in args.domains:
-        if not _valid_host(normalize_host(domain)):
+        if not is_valid_host(normalize_host(domain)):
             print(f"error: invalid domain '{domain}'", file=sys.stderr)
             return EXIT_INPUT
     if args.output.exists() and not args.force:
