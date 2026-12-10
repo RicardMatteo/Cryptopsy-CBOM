@@ -1,14 +1,20 @@
 """CycloneDX 1.6 export: the CBOM is derived from observations, never the reverse."""
+import json
+import re
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from decimal import Decimal
 
 from cyclonedx.model import Property
+from cyclonedx.model.bom_ref import BomRef
 from cyclonedx.model.bom import Bom
 from cyclonedx.model.component import Component, ComponentType
 from cyclonedx.model.component_evidence import (
     AnalysisTechnique, ComponentEvidence, Identity, IdentityField, Method as EvidenceMethod, Occurrence)
 from cyclonedx.model.crypto import (
-    CryptoAssetType, CryptoProperties, ProtocolProperties, ProtocolPropertiesType)
+    AlgorithmProperties, CertificateProperties, CryptoAssetType, CryptoPrimitive, CryptoProperties,
+    ProtocolProperties, ProtocolPropertiesCipherSuite, ProtocolPropertiesType,
+    RelatedCryptoMaterialProperties, RelatedCryptoMaterialType)
 from cyclonedx.output.json import JsonV1Dot6
 
 from cbom import __version__
@@ -55,6 +61,65 @@ def _mail_policy(obs: Observation) -> list[Component]:
     return [comp]
 
 
+_CN = re.compile(r"(?:^|,)CN=((?:\\.|[^,\\])*)")
+
+
+def _common_name(subject: str) -> str:
+    match = _CN.search(subject)
+    return re.sub(r"\\(.)", r"\1", match.group(1)) if match else subject
+
+
+def _certificate(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    sig, pub = attrs["signature_algorithm"], attrs["public_key"]
+    sig_ref, key_ref = f"algo:{sig['oid']}", f"key:sha256:{pub['spki_sha256']}"
+    cert = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=_common_name(attrs["subject"]), bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.CERTIFICATE,
+            certificate_properties=CertificateProperties(
+                subject_name=attrs["subject"], issuer_name=attrs["issuer"],
+                not_valid_before=datetime.fromisoformat(attrs["not_before"]),
+                not_valid_after=datetime.fromisoformat(attrs["not_after"]),
+                certificate_format="X.509",
+                signature_algorithm_ref=BomRef(sig_ref), subject_public_key_ref=BomRef(key_ref))))
+    for name in attrs.get("san_dns", []):
+        cert.properties.add(_prop("cert:san", name))
+    cert.properties.add(_prop("cert:serial", attrs["serial"]))
+    cert.properties.add(_prop("cert:position", attrs["position"]))
+    algorithm = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=sig["name"], bom_ref=sig_ref,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.ALGORITHM, oid=sig["oid"],
+            algorithm_properties=AlgorithmProperties(primitive=CryptoPrimitive.SIGNATURE)))
+    key = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"{pub['algorithm']}-{pub['size']}", bom_ref=key_ref,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+            related_crypto_material_properties=RelatedCryptoMaterialProperties(
+                type=RelatedCryptoMaterialType.PUBLIC_KEY, size=pub["size"])))
+    if pub.get("curve"):
+        key.properties.add(_prop("key:curve", pub["curve"]))
+    return [cert, algorithm, key]
+
+
+def _protocol(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    # No IANA identifiers: the TLS scanner does not provide the codes.
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"{attrs['version']} {attrs['endpoint']}",
+        bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(
+                type=ProtocolPropertiesType.TLS, version=attrs["version"],
+                cipher_suites=[ProtocolPropertiesCipherSuite(name=cs["name"])
+                               for cs in attrs.get("cipher_suites", [])])))
+    if attrs.get("starttls"):
+        comp.properties.add(_prop("tls:starttls", attrs["starttls"]))
+    return [comp]
+
+
 def _undetermined(obs: Observation) -> list[Component]:
     if obs.kind is AssetKind.CERTIFICATE:
         crypto = CryptoProperties(asset_type=CryptoAssetType.CERTIFICATE)
@@ -68,6 +133,8 @@ def _undetermined(obs: Observation) -> list[Component]:
 
 BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.MAIL_POLICY: _mail_policy,
+    AssetKind.CERTIFICATE: _certificate,
+    AssetKind.PROTOCOL: _protocol,
 }
 
 
@@ -116,6 +183,12 @@ def build_bom(observations: Sequence[Observation], run: RunInfo) -> Bom:
 
 
 def to_json(bom: Bom) -> str:
-    text = JsonV1Dot6(bom).output_as_string()
+    doc = json.loads(JsonV1Dot6(bom).output_as_string())
+    # The library orders occurrences by an identity-derived key; make the order stable.
+    for comp in doc.get("components", []):
+        occurrences = comp.get("evidence", {}).get("occurrences")
+        if occurrences:
+            occurrences.sort(key=lambda o: o["location"])
+    text = json.dumps(doc)
     validate_cbom(text)
     return text
