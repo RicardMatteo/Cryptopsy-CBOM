@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+
+class Method(StrEnum):
+    DETECTED = "detected"
+    DECLARED = "declared"
+    INFERRED = "inferred"
+
+
+class Confidence(StrEnum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class AssetKind(StrEnum):
+    CERTIFICATE = "certificate"
+    PROTOCOL = "protocol"
+    MAIL_POLICY = "mail-policy"
+    SERVICE = "service"
+
+
+def confidence_for(method: Method, *, weak: bool = False) -> Confidence:
+    """Confidence derived from the method; `weak` only matters for INFERRED."""
+    if method is Method.DETECTED:
+        return Confidence.HIGH
+    if method is Method.INFERRED and not weak:
+        return Confidence.MEDIUM
+    return Confidence.LOW
+
+
+@dataclass(frozen=True)
+class Observation:
+    kind: AssetKind
+    key: str
+    target: str
+    source: str
+    method: Method
+    observed_at: datetime
+    attributes: dict[str, Any] = field(default_factory=dict)
+    determined: bool = True
+    weak: bool = False
+
+    def __post_init__(self) -> None:
+        if self.observed_at.tzinfo is None:
+            raise ValueError("observed_at must be timezone-aware")
+        json.dumps(self.attributes)
+
+    @property
+    def confidence(self) -> Confidence:
+        return confidence_for(self.method, weak=self.weak)
+
+
+def undetermined(kind: AssetKind, key: str, target: str, source: str,
+                 reason: str, observed_at: datetime) -> Observation:
+    return Observation(kind=kind, key=key, target=target, source=source,
+                       method=Method.DETECTED, observed_at=observed_at,
+                       attributes={"reason": reason}, determined=False)

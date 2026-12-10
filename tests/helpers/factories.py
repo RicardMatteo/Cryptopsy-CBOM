@@ -1,0 +1,11 @@
+from datetime import UTC, datetime
+from cbom.core.model import AssetKind, Method, Observation
+
+T0 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+
+def make_observation(**overrides) -> Observation:
+    fields = dict(kind=AssetKind.PROTOCOL, key="protocol:www.example.com:443:TLSv1.2",
+                  target="tls://www.example.com:443", source="test", method=Method.DETECTED,
+                  observed_at=T0, attributes={"version": "TLSv1.2"})
+    fields.update(overrides)
+    return Observation(**fields)

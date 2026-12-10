@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cbom"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "sslyze",
+    "cryptography",
+    "dnspython",
+    "cyclonedx-python-lib[json-validation]",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+cbom = "cbom.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
