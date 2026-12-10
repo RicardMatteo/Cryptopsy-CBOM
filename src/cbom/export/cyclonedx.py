@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
+from uuid import UUID
 
 from cyclonedx.model import Property
 from cyclonedx.model.bom_ref import BomRef
@@ -171,7 +172,9 @@ def build_bom(observations: Sequence[Observation], run: RunInfo) -> Bom:
             components.setdefault(ref, comp)
             evidence_obs.setdefault(ref, []).extend(group)
 
-    bom = Bom()
+    # Serial number and timestamp derive from the run so re-exports are byte-identical.
+    bom = Bom(serial_number=UUID(run.run_id))
+    bom.metadata.timestamp = run.started_at
     bom.metadata.tools.components.add(
         Component(type=ComponentType.APPLICATION, name="cbom", version=__version__))
     bom.metadata.properties.add(_prop("run_id", run.run_id))

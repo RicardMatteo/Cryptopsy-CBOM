@@ -98,9 +98,17 @@ def test_output_is_valid_cyclonedx_1_6():
     doc = json.loads(text)
     assert doc["specVersion"] == "1.6"
     assert doc["metadata"]["tools"]["components"][0]["name"] == "cbom"
-    assert {"name": "cbom:run_id", "value": "run-1"} in doc["metadata"]["properties"]
+    assert {"name": "cbom:run_id", "value": RUN.run_id} in doc["metadata"]["properties"]
 
 
 def test_validator_rejects_invalid_document():
     with pytest.raises(CbomValidationError):
         validate_cbom('{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "bogus", "name": "x"}]}')
+
+
+def test_reexport_of_the_same_run_is_byte_identical():
+    first, second = to_json(build_bom([spf()], RUN)), to_json(build_bom([spf()], RUN))
+    assert first == second
+    doc = json.loads(first)
+    assert doc["serialNumber"] == "urn:uuid:01234567-89ab-cdef-0123-456789abcdef"
+    assert doc["metadata"]["timestamp"].startswith("2026-12-10T09:00:00")

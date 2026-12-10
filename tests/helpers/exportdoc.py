@@ -4,7 +4,7 @@ from cbom.core.store import RunInfo
 from cbom.export.cyclonedx import build_bom, to_json
 from helpers.factories import T0
 
-RUN = RunInfo("run-1", T0, "scope example.com\n")
+RUN = RunInfo("0123456789abcdef0123456789abcdef", T0, "scope example.com\n")
 
 
 def export_doc(observations) -> dict:
