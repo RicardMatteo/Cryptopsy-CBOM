@@ -29,6 +29,7 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
                 for observation in collector.collect(target, ctx):
                     store.append(run_id, observation)
                     total += 1
+                    failed += not observation.determined
             except OutOfScopeError:
                 raise
             except Exception as exc:

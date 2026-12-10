@@ -57,7 +57,18 @@ def test_scan_closed_port_is_undetermined_not_failure(tmp_path, capsys):
     components = json.loads((tmp_path / "cbom.json").read_text())["components"]
     assert any({"name": "cbom:status", "value": "undetermined"} in c.get("properties", [])
                for c in components)
-    assert "undetermined" in capsys.readouterr().out
+    assert "1 observations (1 undetermined) -> " in capsys.readouterr().out
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
+    assert "1 observations (1 undetermined) -> " in capsys.readouterr().out
+
+
+def test_scan_summary_counts_only_undetermined_observations(tmp_path, leaf, capsys):
+    with serve(*leaf) as srv:
+        assert scan(tmp_path, f"scope localhost\ntls localhost:{srv.port}\n"
+                              f"tls localhost:{free_port()}\n") == 0
+    out = capsys.readouterr().out
+    count, rest = out.split(" observations (")
+    assert int(count) > 1 and rest.startswith("1 undetermined) -> ")
 
 
 def test_export_regenerates_without_scanning(tmp_path, leaf, monkeypatch):

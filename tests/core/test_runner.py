@@ -1,6 +1,6 @@
 import pytest
 from cbom.core.collector import kinds_of
-from cbom.core.model import AssetKind
+from cbom.core.model import AssetKind, undetermined
 from cbom.core.pacing import Pacer, ScanSettings
 from cbom.core.runner import ScanSummary, run_scan
 from cbom.core.scope import OutOfScopeError, Target
@@ -65,3 +65,12 @@ def test_kinds_of_merges_and_detects_conflicts():
     assert kinds_of([SpyCollector(), Dns()]) == {"tls": True, "dns": False}
     with pytest.raises(ValueError):
         kinds_of([SpyCollector(), Bad()])
+
+def test_undetermined_observations_yielded_by_collectors_are_counted(store):
+    class GapCollector:
+        name, kinds = "gap", {"tls": True}
+        def collect(self, target, ctx):
+            yield undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, "gap", "closed", T0)
+    run = store.start_run("t", T0)
+    summary = run_scan([A], [GapCollector()], store, run.run_id, make_ctx([A]), CountingPacer())
+    assert summary == ScanSummary(observations=1, undetermined=1)

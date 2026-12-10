@@ -29,10 +29,11 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> int:
+def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> tuple[int, int]:
+    """Write the CBOM; return (observations, undetermined) as stored for the run."""
     observations = store.observations(run.run_id)
     output.write_text(to_json(build_bom(observations, run)), encoding="utf-8")
-    return len(observations)
+    return len(observations), sum(1 for o in observations if not o.determined)
 
 
 def _output_dir_error(output: Path) -> str | None:
@@ -90,12 +91,11 @@ def _scan(args: argparse.Namespace) -> int:
     try:
         run = store.start_run(text, _now())
         ctx = CollectorContext(ScopeGuard(targets_file.targets), settings, _now)
-        summary = run_scan(targets_file.targets, collectors, store, run.run_id, ctx,
-                           Pacer(settings.interval_s))
-        _write_cbom(store, run, args.output)
+        run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s))
+        count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()
-    print(f"{summary.observations} observations ({summary.undetermined} undetermined) -> {args.output}")
+    print(f"{count} observations ({gaps} undetermined) -> {args.output}")
     return 0
 
 
@@ -115,10 +115,10 @@ def _export(args: argparse.Namespace) -> int:
             if run is None:
                 print(f"unknown run {args.run} in {args.db}", file=sys.stderr)
                 return EXIT_USAGE
-        count = _write_cbom(store, run, args.output)
+        count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()
-    print(f"{count} observations -> {args.output}")
+    print(f"{count} observations ({gaps} undetermined) -> {args.output}")
     return 0
 
 
