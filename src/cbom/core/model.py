@@ -24,6 +24,7 @@ class AssetKind(StrEnum):
     PROTOCOL = "protocol"
     MAIL_POLICY = "mail-policy"
     SERVICE = "service"
+    TLS_GROUP = "tls-group"
 
 
 def confidence_for(method: Method, *, weak: bool = False) -> Confidence:

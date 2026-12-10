@@ -121,6 +121,26 @@ def _protocol(obs: Observation) -> list[Component]:
     return [comp]
 
 
+def _tls_group(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    pqc = attrs["pqc"]
+    primitive = CryptoPrimitive.KEM if pqc in ("hybrid", "pure") else CryptoPrimitive.KEY_AGREE
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=attrs["group"], bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.ALGORITHM,
+            algorithm_properties=AlgorithmProperties(primitive=primitive)))
+    comp.properties.add(_prop("pqc", pqc))
+    comp.properties.add(_prop("tls:group_type", attrs["group_type"]))
+    return [comp]
+
+
+_UNDETERMINED_ASSET: dict[AssetKind, CryptoAssetType] = {
+    AssetKind.CERTIFICATE: CryptoAssetType.CERTIFICATE,
+    AssetKind.TLS_GROUP: CryptoAssetType.ALGORITHM,
+}
+
+
 def _undetermined(obs: Observation) -> list[Component]:
     if obs.kind is AssetKind.SERVICE:
         # A service we could not reach is not a crypto asset: CycloneDX 1.6 has no service
@@ -129,8 +149,8 @@ def _undetermined(obs: Observation) -> list[Component]:
         comp = Component(type=ComponentType.APPLICATION, name=obs.target, bom_ref=obs.key)
         comp.properties.add(_prop("asset", "service"))
         return [comp]
-    if obs.kind is AssetKind.CERTIFICATE:
-        crypto = CryptoProperties(asset_type=CryptoAssetType.CERTIFICATE)
+    if obs.kind in _UNDETERMINED_ASSET:
+        crypto = CryptoProperties(asset_type=_UNDETERMINED_ASSET[obs.kind])
     else:
         crypto = CryptoProperties(
             asset_type=CryptoAssetType.PROTOCOL,
@@ -143,6 +163,7 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.MAIL_POLICY: _mail_policy,
     AssetKind.CERTIFICATE: _certificate,
     AssetKind.PROTOCOL: _protocol,
+    AssetKind.TLS_GROUP: _tls_group,
 }
 
 
