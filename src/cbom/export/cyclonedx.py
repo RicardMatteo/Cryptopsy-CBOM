@@ -175,9 +175,27 @@ def _dnssec_key(obs: Observation) -> list[Component]:
     return [key, algorithm]
 
 
+def _dkim_key(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET,
+        name=f"DKIM {attrs['selector']}._domainkey.{attrs['domain']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+            related_crypto_material_properties=RelatedCryptoMaterialProperties(
+                type=RelatedCryptoMaterialType.PUBLIC_KEY, size=attrs.get("size"))))
+    comp.properties.add(_prop("dkim:selector", attrs["selector"]))
+    comp.properties.add(_prop("dkim:revoked", "true" if attrs.get("revoked") else "false"))
+    comp.properties.add(_prop("key:algorithm", attrs["algorithm"]))
+    if attrs.get("cname") is not None:
+        comp.properties.add(_prop("dkim:cname", attrs["cname"]))
+    return [comp]
+
+
 _UNDETERMINED_ASSET: dict[AssetKind, CryptoAssetType] = {
     AssetKind.CERTIFICATE: CryptoAssetType.CERTIFICATE,
     AssetKind.TLS_GROUP: CryptoAssetType.ALGORITHM,
+    AssetKind.DKIM_KEY: CryptoAssetType.RELATED_CRYPTO_MATERIAL,
 }
 
 
@@ -206,6 +224,7 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.TLS_GROUP: _tls_group,
     AssetKind.DNSSEC_ZONE: _dnssec_zone,
     AssetKind.DNSSEC_KEY: _dnssec_key,
+    AssetKind.DKIM_KEY: _dkim_key,
 }
 
 

@@ -78,3 +78,39 @@ def test_non_apex_zone_gap_is_explicit_and_schema_valid():
     p = props(c)
     assert p["cbom:status"] == ["undetermined"] and p["cbom:undetermined_reason"] == ["not a zone apex"]
     assert "cbom:dnssec:present" not in p       # never rendered as an unsigned zone
+
+
+def dkim(selector="protonmail", **attrs):
+    base = {"domain": "example.com", "selector": selector, "record": "v=DKIM1; k=rsa; p=MIIB",
+            "cname": "protonmail.domainkey.d1.domains.proton.ch", "revoked": False,
+            "algorithm": "RSA", "size": 2048}
+    return make_observation(kind=AssetKind.DKIM_KEY, key=f"dkim:example.com:{selector}",
+                            target="dns://example.com", source="dns.dkim", attributes={**base, **attrs})
+
+
+def test_dkim_key_found_through_cname():
+    c = component(export_doc([dkim()]), "dkim:example.com:protonmail")
+    assert c["name"] == "DKIM protonmail._domainkey.example.com"
+    assert c["cryptoProperties"] == {"assetType": "related-crypto-material",
+                                     "relatedCryptoMaterialProperties": {"type": "public-key", "size": 2048}}
+    p = props(c)
+    assert p["cbom:dkim:selector"] == ["protonmail"] and p["cbom:dkim:revoked"] == ["false"]
+    assert p["cbom:key:algorithm"] == ["RSA"]
+    assert p["cbom:dkim:cname"] == ["protonmail.domainkey.d1.domains.proton.ch"]
+
+
+def test_revoked_dkim_key_has_no_size():
+    obs = dkim(selector="s1", revoked=True, size=None, cname=None, record="v=DKIM1; p=")
+    c = component(export_doc([obs]), "dkim:example.com:s1")
+    assert c["cryptoProperties"]["relatedCryptoMaterialProperties"] == {"type": "public-key"}
+    assert props(c)["cbom:dkim:revoked"] == ["true"] and "cbom:dkim:cname" not in props(c)
+
+
+def test_unknown_selectors_are_an_explicit_gap():
+    reason = "no DKIM key at known selectors (probed: default, dkim, mail, k1, s1, s2)"
+    obs = undetermined(AssetKind.DKIM_KEY, "dkim:example.com:unknown-selectors", "dns://example.com",
+                       "dns.dkim", reason, T0)
+    validate_cbom(to_json(build_bom([obs], RUN)))
+    c = component(export_doc([obs]), obs.key)
+    assert c["cryptoProperties"] == {"assetType": "related-crypto-material"}
+    assert props(c)["cbom:status"] == ["undetermined"] and props(c)["cbom:undetermined_reason"] == [reason]
