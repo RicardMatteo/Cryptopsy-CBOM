@@ -1,3 +1,4 @@
+import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cbom.collectors.x509 import certificate_observation
 from cbom.core.model import AssetKind, Method
@@ -36,3 +37,14 @@ def test_same_certificate_has_same_key_on_any_endpoint():
 
 def test_certificate_without_san_has_empty_list():
     assert observe(make_cert("nosan.example.test")[0]).attributes["san_dns"] == []
+
+@pytest.mark.filterwarnings("ignore:DSA is deprecated")
+def test_unsupported_public_key_type_raises_a_named_error():
+    from cryptography.hazmat.primitives.asymmetric import x448
+    from cbom.collectors.x509 import UnsupportedPublicKeyError, _public_key
+
+    class FakeCert:
+        def public_key(self):
+            return x448.X448PrivateKey.generate().public_key()
+    with pytest.raises(UnsupportedPublicKeyError, match="X448PublicKey"):
+        _public_key(FakeCert())

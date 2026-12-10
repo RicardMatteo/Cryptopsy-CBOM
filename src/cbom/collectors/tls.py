@@ -8,7 +8,7 @@ from sslyze.plugins.scan_commands import ScanCommand
 from sslyze.scanner.models import ServerConnectivityStatusEnum, ServerScanResult, ServerScanStatusEnum
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
 
-from cbom.collectors.x509 import certificate_observation
+from cbom.collectors.x509 import UnsupportedPublicKeyError, certificate_observation
 from cbom.core.collector import CollectorContext
 from cbom.core.model import AssetKind, Method, Observation, undetermined
 from cbom.core.scope import Target
@@ -58,9 +58,14 @@ def observations_from_result(result: ServerScanResult, target: Target,
     elif info.status is ScanCommandAttemptStatusEnum.COMPLETED and info.result.certificate_deployments:
         chain = info.result.certificate_deployments[0].received_certificate_chain
         for index, cert in enumerate(chain):
-            observations.append(certificate_observation(
-                cert, target=target.uri, source=SOURCE,
-                position="leaf" if index == 0 else "intermediate", observed_at=observed_at))
+            position = "leaf" if index == 0 else "intermediate"
+            try:
+                observations.append(certificate_observation(
+                    cert, target=target.uri, source=SOURCE, position=position, observed_at=observed_at))
+            except UnsupportedPublicKeyError as exc:
+                observations.append(undetermined(
+                    AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE,
+                    f"unsupported public key type {exc.key_type} ({position} certificate)", observed_at))
 
     starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
     for command, version in VERSION_COMMANDS.items():

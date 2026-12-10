@@ -8,6 +8,12 @@ from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, r
 from cbom.core.model import AssetKind, Method, Observation
 
 
+class UnsupportedPublicKeyError(ValueError):
+    def __init__(self, key_type: str):
+        super().__init__(f"unsupported public key type: {key_type}")
+        self.key_type = key_type
+
+
 def _sha256_hex(data: bytes) -> str:
     digest = hashes.Hash(hashes.SHA256())
     digest.update(data)
@@ -28,7 +34,7 @@ def _public_key(cert: x509.Certificate) -> dict:
     elif isinstance(key, dsa.DSAPublicKey):
         algorithm, size = "DSA", key.key_size
     else:
-        raise ValueError(f"unsupported public key type: {type(key).__name__}")
+        raise UnsupportedPublicKeyError(type(key).__name__)
     spki = key.public_bytes(serialization.Encoding.DER,
                             serialization.PublicFormat.SubjectPublicKeyInfo)
     return {"algorithm": algorithm, "size": size, "curve": curve,

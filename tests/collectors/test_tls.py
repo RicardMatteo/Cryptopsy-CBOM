@@ -73,3 +73,18 @@ def test_unresolvable_host_is_undetermined(monkeypatch):
     (obs,) = TlsCollector().collect(target, make_ctx([target]))
     assert obs.kind is AssetKind.SERVICE and obs.key == f"service:{target.uri}"
     assert obs.determined is False and obs.attributes["reason"].startswith("DNS resolution failed: ")
+
+
+def test_unsupported_key_type_keeps_protocol_observations(leaf, monkeypatch):
+    from cbom.collectors.x509 import UnsupportedPublicKeyError
+
+    def unsupported(*args, **kwargs):
+        raise UnsupportedPublicKeyError("X448PublicKey")
+    monkeypatch.setattr("cbom.collectors.tls.certificate_observation", unsupported)
+    with serve(*leaf) as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    assert [o.attributes["version"] for o in obs if o.kind is AssetKind.PROTOCOL] == ["TLSv1.2"]
+    (cert,) = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
+    assert cert.determined is False and cert.key == f"cert:unknown:localhost:{srv.port}"
+    assert "X448PublicKey" in cert.attributes["reason"]
