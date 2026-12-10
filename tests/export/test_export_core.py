@@ -46,8 +46,11 @@ def test_undetermined_service_is_an_explicit_component():
     obs = undetermined(AssetKind.SERVICE, "service:smtp://mx.example.com:25", "smtp://mx.example.com:25",
                        "tls.scanner", "connectivity error: timed out", T0)
     c = component(export_doc([obs]), "service:smtp://mx.example.com:25")
-    assert c["name"] == "service:smtp://mx.example.com:25"
-    assert c["cryptoProperties"]["protocolProperties"]["type"] == "unknown"
+    assert c["name"] == "smtp://mx.example.com:25"
+    assert c["type"] == "application" and "cryptoProperties" not in c
+    assert props(c)["cbom:asset"] == ["service"]
+    assert c["bom-ref"] == "service:smtp://mx.example.com:25"
+    assert c["evidence"]["occurrences"] == [{"location": "smtp://mx.example.com:25"}]
     assert props(c)["cbom:status"] == ["undetermined"]
     assert props(c)["cbom:undetermined_reason"] == ["connectivity error: timed out"]
 

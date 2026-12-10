@@ -122,6 +122,13 @@ def _protocol(obs: Observation) -> list[Component]:
 
 
 def _undetermined(obs: Observation) -> list[Component]:
+    if obs.kind is AssetKind.SERVICE:
+        # A service we could not reach is not a crypto asset: CycloneDX 1.6 has no service
+        # component type, and nothing is known about its protocol. Emit a plain application
+        # component, explicitly tagged cbom:asset=service, so no tool counts it as a protocol.
+        comp = Component(type=ComponentType.APPLICATION, name=obs.target, bom_ref=obs.key)
+        comp.properties.add(_prop("asset", "service"))
+        return [comp]
     if obs.kind is AssetKind.CERTIFICATE:
         crypto = CryptoProperties(asset_type=CryptoAssetType.CERTIFICATE)
     else:
