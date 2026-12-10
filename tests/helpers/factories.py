@@ -9,3 +9,5 @@ def make_observation(**overrides) -> Observation:
                   observed_at=T0, attributes={"version": "TLSv1.2"})
     fields.update(overrides)
     return Observation(**fields)
+
+KINDS = {"tls": True, "smtp": True, "imap": True, "dns": False}
