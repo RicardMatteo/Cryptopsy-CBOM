@@ -25,6 +25,3 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-filterwarnings = [
-    "ignore:Parsed a serial number which wasn't positive:cryptography.utils.CryptographyDeprecationWarning:sslyze.plugins.certificate_info.trust_stores.trust_store",
-]

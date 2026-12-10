@@ -1,7 +1,9 @@
 """Direct TLS endpoint inventory using sslyze."""
+import warnings
 from datetime import datetime
 from traceback import TracebackException
 
+from cryptography.utils import CryptographyDeprecationWarning
 from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerHostnameCouldNotBeResolved,
                     ServerNetworkConfiguration, ServerNetworkLocation, ServerScanRequest)
 from sslyze.plugins.scan_commands import ScanCommand
@@ -111,8 +113,15 @@ class TlsCollector:
                 network_timeout=settings.network_timeout_s,
                 network_max_retries=settings.network_max_retries),
             scan_commands={ScanCommand.CERTIFICATE_INFO, *VERSION_COMMANDS})
-        scanner = Scanner(per_server_concurrent_connections_limit=1,
-                          concurrent_server_scans_limit=1)
-        scanner.queue_scans([request])
-        (result,) = scanner.get_results()
+        with warnings.catch_warnings():
+            # The bundled trust stores hold certificates with a non-positive serial number;
+            # the warning is harmless noise for an inventory. Nothing else is silenced.
+            warnings.filterwarnings(
+                "ignore", message="Parsed a serial number which wasn't positive",
+                category=CryptographyDeprecationWarning,
+                module=r"sslyze\.plugins\.certificate_info\.trust_stores\.trust_store")
+            scanner = Scanner(per_server_concurrent_connections_limit=1,
+                              concurrent_server_scans_limit=1)
+            scanner.queue_scans([request])
+            (result,) = scanner.get_results()
         return observations_from_result(result, target, ctx.now())

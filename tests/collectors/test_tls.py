@@ -89,3 +89,18 @@ def test_unsupported_key_type_keeps_protocol_observations(leaf, monkeypatch):
     (cert,) = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
     assert cert.determined is False and cert.key == f"cert:unknown:localhost:{srv.port}"
     assert "X448PublicKey" in cert.attributes["reason"]
+
+
+def test_scan_emits_no_trust_store_deprecation_warning(leaf):
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with serve(*leaf) as srv:
+            target = Target("tls", "localhost", srv.port)
+            TlsCollector().collect(target, make_ctx([target]))
+    assert [str(w.message) for w in caught if "serial number" in str(w.message)] == []
+    # The filter is scoped to the scan: it must not leak into the caller's warning filters.
+    with warnings.catch_warnings(record=True) as after:
+        warnings.simplefilter("always")
+        warnings.warn_explicit("Parsed a serial number which wasn't positive", DeprecationWarning, "x.py", 1)
+    assert len(after) == 1
