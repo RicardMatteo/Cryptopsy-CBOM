@@ -1,7 +1,7 @@
 from cbom.core.model import AssetKind, undetermined
 from cbom.export.cyclonedx import build_bom, to_json
 from cbom.export.validate import validate_cbom
-from helpers.dnsdata import DS
+from helpers.dnsdata import DS, TLSA_HASH
 from helpers.exportdoc import RUN, component, export_doc, props
 from helpers.factories import T0, make_observation
 
@@ -114,3 +114,52 @@ def test_unknown_selectors_are_an_explicit_gap():
     c = component(export_doc([obs]), obs.key)
     assert c["cryptoProperties"] == {"assetType": "related-crypto-material"}
     assert props(c)["cbom:status"] == ["undetermined"] and props(c)["cbom:undetermined_reason"] == [reason]
+
+
+def dane(**attrs):
+    base = {"name": "_25._tcp.mx.example.com", "present": True,
+            "records": [{"usage": 3, "selector": 1, "matching_type": 1, "data": TLSA_HASH}],
+            "zone": "example.com", "dnssec": "signed"}
+    return make_observation(kind=AssetKind.DANE, key="dane:_25._tcp.mx.example.com",
+                            target="smtp://mx.example.com:25", source="dns.dane", attributes={**base, **attrs})
+
+
+def test_dane_records_and_zone_dnssec_state():
+    c = component(export_doc([dane()]), "dane:_25._tcp.mx.example.com")
+    assert c["name"] == "DANE _25._tcp.mx.example.com"
+    assert c["cryptoProperties"] == {"assetType": "protocol", "protocolProperties": {"type": "other"}}
+    p = props(c)
+    assert p["cbom:dane:present"] == ["true"] and p["cbom:dane:tlsa"] == [f"DANE-EE SPKI SHA2-256 {TLSA_HASH}"]
+    assert p["cbom:dane:dnssec"] == ["signed"] and p["cbom:dane:zone"] == ["example.com"]
+
+
+def test_dane_absent():
+    obs = dane(present=False, records=[], zone=None, dnssec=None)
+    p = props(component(export_doc([obs]), "dane:_25._tcp.mx.example.com"))
+    assert p["cbom:dane:present"] == ["false"] and p["cbom:status"] == ["determined"]
+    assert "cbom:dane:tlsa" not in p and "cbom:dane:dnssec" not in p
+
+
+def mta_sts(**attrs):
+    base = {"policy": "mta-sts", "domain": "example.com", "present": True, "records": ["v=STSv1; id=20261210"],
+            "sts_policy": {"mode": "enforce", "mx": ["mail.protonmail.ch", "mailsec.protonmail.ch"],
+                           "max_age": 604800},
+            "sts_policy_reason": None}
+    return make_observation(kind=AssetKind.MAIL_POLICY, key="mta-sts:example.com", target="dns://example.com",
+                            source="mail.mtasts", attributes={**base, **attrs})
+
+
+def test_mta_sts_policy_properties():
+    c = component(export_doc([mta_sts()]), "mta-sts:example.com")
+    assert c["name"] == "MTA-STS example.com"
+    p = props(c)
+    assert p["cbom:mail:present"] == ["true"] and p["cbom:mail:record"] == ["v=STSv1; id=20261210"]
+    assert p["cbom:mtasts:mode"] == ["enforce"] and p["cbom:mtasts:max_age"] == ["604800"]
+    assert sorted(p["cbom:mtasts:mx"]) == ["mail.protonmail.ch", "mailsec.protonmail.ch"]
+
+
+def test_mta_sts_mode_is_explicitly_undetermined_without_policy():
+    reason = "tls mta-sts.example.com:443 is not an approved target"
+    p = props(component(export_doc([mta_sts(sts_policy=None, sts_policy_reason=reason)]), "mta-sts:example.com"))
+    assert p["cbom:mtasts:mode"] == ["undetermined"] and p["cbom:mtasts:mode_reason"] == [reason]
+    assert p["cbom:status"] == ["determined"]

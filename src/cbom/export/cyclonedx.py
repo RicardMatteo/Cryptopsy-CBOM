@@ -59,6 +59,18 @@ def _mail_policy(obs: Observation) -> list[Component]:
         comp.properties.add(_prop("mail:record", record))
     if attrs.get("dmarc_policy") is not None:
         comp.properties.add(_prop("dmarc:policy", attrs["dmarc_policy"]))
+    if attrs["policy"] == "mta-sts" and attrs.get("present"):
+        sts = attrs.get("sts_policy")
+        if sts is not None:
+            comp.properties.add(_prop("mtasts:mode", sts["mode"]))
+            for mx in sts.get("mx", []):
+                comp.properties.add(_prop("mtasts:mx", mx))
+            if sts.get("max_age") is not None:
+                comp.properties.add(_prop("mtasts:max_age", str(sts["max_age"])))
+        else:
+            # No policy fetched: the mode is unknown, never reported as absent.
+            comp.properties.add(_prop("mtasts:mode", "undetermined"))
+            comp.properties.add(_prop("mtasts:mode_reason", attrs.get("sts_policy_reason") or "unknown"))
     return [comp]
 
 
@@ -192,6 +204,31 @@ def _dkim_key(obs: Observation) -> list[Component]:
     return [comp]
 
 
+TLSA_USAGE = {0: "PKIX-TA", 1: "PKIX-EE", 2: "DANE-TA", 3: "DANE-EE"}
+TLSA_SELECTOR = {0: "Cert", 1: "SPKI"}
+TLSA_MATCHING = {0: "Full", 1: "SHA2-256", 2: "SHA2-512"}
+
+
+def _dane(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"DANE {attrs['name']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(type=ProtocolPropertiesType.OTHER)))
+    comp.properties.add(_prop("dane:present", "true" if attrs.get("present") else "false"))
+    for rec in attrs.get("records", []):
+        usage = TLSA_USAGE.get(rec["usage"], str(rec["usage"]))
+        selector = TLSA_SELECTOR.get(rec["selector"], str(rec["selector"]))
+        matching = TLSA_MATCHING.get(rec["matching_type"], str(rec["matching_type"]))
+        comp.properties.add(_prop("dane:tlsa", f"{usage} {selector} {matching} {rec['data']}"))
+    if attrs.get("dnssec") is not None:
+        comp.properties.add(_prop("dane:dnssec", attrs["dnssec"]))
+    if attrs.get("zone") is not None:
+        comp.properties.add(_prop("dane:zone", attrs["zone"]))
+    return [comp]
+
+
 _UNDETERMINED_ASSET: dict[AssetKind, CryptoAssetType] = {
     AssetKind.CERTIFICATE: CryptoAssetType.CERTIFICATE,
     AssetKind.TLS_GROUP: CryptoAssetType.ALGORITHM,
@@ -225,6 +262,7 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.DNSSEC_ZONE: _dnssec_zone,
     AssetKind.DNSSEC_KEY: _dnssec_key,
     AssetKind.DKIM_KEY: _dkim_key,
+    AssetKind.DANE: _dane,
 }
 
 

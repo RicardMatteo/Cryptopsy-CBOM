@@ -28,6 +28,7 @@ class AssetKind(StrEnum):
     DNSSEC_ZONE = "dnssec-zone"
     DNSSEC_KEY = "dnssec-key"
     DKIM_KEY = "dkim-key"
+    DANE = "dane"
 
 
 def confidence_for(method: Method, *, weak: bool = False) -> Confidence:
