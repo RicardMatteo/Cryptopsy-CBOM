@@ -1,7 +1,7 @@
 import base64
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cbom.collectors.dkim import GENERIC_SELECTORS, DkimCollector, selectors_for
 from cbom.core.model import AssetKind, Method
 from cbom.core.scope import OutOfScopeError, Target
@@ -75,6 +75,22 @@ def test_unparseable_key_is_undetermined():
     key = collect({("default._domainkey.example.com", "TXT"): ok("v=DKIM1; k=rsa; p=not-base64!!")})[
         "dkim:example.com:default"]
     assert key.determined is False and key.attributes["reason"].startswith("unparseable DKIM public key")
+    assert key.attributes["algorithm"] == "RSA" and key.attributes["size"] is None
+
+
+def test_ec_spki_under_k_rsa_is_undetermined():
+    ec_p = base64.b64encode(ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+    key = collect({("default._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=rsa; p={ec_p}")})[
+        "dkim:example.com:default"]
+    assert key.determined is False and key.attributes["reason"].startswith("unparseable DKIM public key")
+
+
+def test_unsupported_key_type_is_undetermined():
+    key = collect({("default._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=foo; p={RSA_P}")})[
+        "dkim:example.com:default"]
+    assert key.determined is False and key.attributes["algorithm"] == "foo"
+    assert key.attributes["size"] is None and "foo" in key.attributes["reason"]
 
 
 def test_guard_is_checked_before_any_query():

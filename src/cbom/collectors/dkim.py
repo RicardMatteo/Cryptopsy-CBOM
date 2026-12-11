@@ -3,6 +3,7 @@ import base64
 import binascii
 from collections.abc import Sequence
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
@@ -114,7 +115,7 @@ class DkimCollector:
         elif p:
             try:
                 attrs["size"] = _key_size(k, p)
-            except ValueError as exc:
+            except (ValueError, UnsupportedAlgorithm) as exc:
                 reason = str(exc)
         if reason is not None:
             return Observation(
