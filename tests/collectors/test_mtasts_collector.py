@@ -94,3 +94,13 @@ def test_declared_domain_is_normalized_before_fetch():
            .collect(declared, make_ctx([declared, POLICY_HOST]))}
     assert calls == ["example.com"]
     assert obs["mta-sts:example.com"].attributes["sts_policy"]["mode"] == "testing"
+
+
+def test_multiple_records_are_undetermined_and_policy_not_fetched():   # RFC 8461 section 3.1
+    obs, calls = collect({("_mta-sts.example.com", "TXT"): ok("v=STSv1; id=1", "v=STSv1; id=2"),
+                          ("_smtp._tls.example.com", "TXT"): ok("v=TLSRPTv1; rua=mailto:a@example.com",
+                                                                "v=TLSRPTv1; rua=mailto:b@example.com")})
+    assert calls == []
+    for key, label in (("mta-sts:example.com", "v=STSv1"), ("tls-rpt:example.com", "v=TLSRPTv1")):
+        assert obs[key].kind is AssetKind.MAIL_POLICY and obs[key].determined is False
+        assert obs[key].attributes["reason"] == f"multiple {label} records"

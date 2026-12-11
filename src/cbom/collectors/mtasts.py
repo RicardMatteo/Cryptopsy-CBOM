@@ -18,6 +18,9 @@ def _is_tls_rpt(txt: str) -> bool:
     return txt.lstrip().startswith("v=TLSRPTv1")
 
 
+_LABELS = {"mta-sts": "v=STSv1", "tls-rpt": "v=TLSRPTv1"}
+
+
 class MtaStsCollector:
     name = SOURCE
     kinds = {"dns": False}
@@ -41,6 +44,9 @@ class MtaStsCollector:
             return undetermined(AssetKind.MAIL_POLICY, key, target.uri, self.name,
                                 f"DNS error: {answer.error}", ctx.now())
         records = [r for r in answer.records if matches(r)]
+        if len(records) > 1:  # RFC 8461 section 3.1: more than one record is no valid policy
+            return undetermined(AssetKind.MAIL_POLICY, key, target.uri, self.name,
+                                f"multiple {_LABELS[policy]} records", ctx.now())
         attributes = {"policy": policy, "domain": domain,
                       "present": bool(records), "records": records}
         if policy == "mta-sts" and records:
