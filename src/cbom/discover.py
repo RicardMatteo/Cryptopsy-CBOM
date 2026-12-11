@@ -86,6 +86,9 @@ def discover(
                 add(Candidate("tls", name, 443, origin, True))
             else:
                 add(Candidate("tls", name, 443, origin, False, "does not resolve"))
+        policy_host = f"mta-sts.{domain}"
+        if is_valid_host(policy_host) and _resolves(resolver, policy_host):
+            add(Candidate("tls", policy_host, 443, f"MTA-STS {domain}", True))
         for candidate in _service_candidates(resolver, domain, scope, "MX", domain, "smtp", 25, "MX"):
             add(candidate)
         for candidate in _service_candidates(

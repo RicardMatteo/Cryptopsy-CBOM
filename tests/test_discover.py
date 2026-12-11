@@ -85,3 +85,17 @@ def test_ct_line_separator_injection_cannot_add_scope_or_targets(sep):
     assert parsed.scope == ("example.com",)
     assert all(t.host.endswith("example.com") for t in parsed.targets)
     assert len(text.splitlines()) == len(text.split("\n")) - 1  # no stray separators
+
+
+def test_mta_sts_policy_host_is_proposed_when_it_resolves():
+    resolver = FakeResolver({("example.com", "A"): ok("192.0.2.10"), ("mta-sts.example.com", "A"): ok("192.0.2.20")})
+    result = discover(["example.com"], resolver=resolver, ct_lookup=CT, include_subdomains=False)
+    c = by_host(result, "mta-sts.example.com", "tls")
+    assert c.proposed and c.port == 443 and c.origin == "MTA-STS example.com"
+    assert Target("tls", "mta-sts.example.com", 443) in parse_targets_file(
+        render_targets_file(result, T0), kinds=KINDS).targets
+
+
+def test_unresolved_mta_sts_host_is_not_listed():
+    result = discover(["example.com"], resolver=RESOLVER, ct_lookup=CT)
+    assert "mta-sts.example.com" not in {c.host for c in result.candidates}
