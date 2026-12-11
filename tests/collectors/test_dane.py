@@ -52,3 +52,23 @@ def test_guard_is_checked_before_any_query():
     with pytest.raises(OutOfScopeError):
         DaneCollector(resolver, ("example.com",)).collect(MX, make_ctx([]))
     assert resolver.queries == []
+
+
+TLSA_Q = ("_25._tcp.mx.example.com", "TLSA")
+
+
+def test_cname_in_scope_uses_the_canonical_names_zone():
+    sub_soa = "ns.sub.example.com. admin.example.com. 1 7200 3600 1209600 300"
+    resolver, (obs,) = collect({
+        TLSA_Q: DnsAnswer(DnsStatus.OK, (f"3 1 1 {TLSA_HASH}",), canonical_name="mx.sub.example.com"),
+        ("mx.sub.example.com", "SOA"): DnsAnswer(DnsStatus.NODATA),
+        ("sub.example.com", "SOA"): ok(sub_soa)})
+    assert obs.attributes["zone"] == "sub.example.com" and obs.attributes["dnssec"] == "unsigned"
+    assert ("mx.example.com", "SOA") not in resolver.queries
+
+
+def test_cname_out_of_scope_is_undetermined_without_querying():
+    resolver, (obs,) = collect({
+        TLSA_Q: DnsAnswer(DnsStatus.OK, (f"3 1 1 {TLSA_HASH}",), canonical_name="tlsa.provider.net")})
+    assert obs.attributes["zone"] is None and obs.attributes["dnssec"] == "undetermined"
+    assert resolver.queries == [TLSA_Q]
