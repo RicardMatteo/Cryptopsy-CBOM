@@ -106,3 +106,14 @@ def test_ed25519_key_as_spki_is_accepted():
     attrs = collect({("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={spki}")})[
         "dkim:example.com:mail"].attributes
     assert attrs["algorithm"] == "Ed25519" and attrs["size"] == 256
+
+
+def test_mx_lookup_error_falls_back_to_generic_selectors_and_is_reported():
+    gap = collect({("example.com", "MX"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL")})
+    (obs,) = gap.values()
+    assert obs.determined is False and obs.key == "dkim:example.com:unknown-selectors"
+    assert f"probed: {', '.join(GENERIC_SELECTORS)}" in obs.attributes["reason"]
+    assert obs.attributes["reason"].endswith("; MX lookup failed: SERVFAIL")
+    found = collect({("example.com", "MX"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL"),
+                     ("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={ED_P}")})
+    assert list(found) == ["dkim:example.com:mail"]

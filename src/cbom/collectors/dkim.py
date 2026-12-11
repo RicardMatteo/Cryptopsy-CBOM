@@ -100,6 +100,8 @@ class DkimCollector:
         reason = f"no DKIM key at known selectors (probed: {', '.join(selectors)})"
         if errored:
             reason += f"; DNS errors on: {', '.join(errored)}"
+        if mx.status is DnsStatus.ERROR:
+            reason += f"; MX lookup failed: {mx.error}"
         return [undetermined(AssetKind.DKIM_KEY, f"dkim:{domain}:unknown-selectors",
                              target.uri, SOURCE, reason, ctx.now())]
 
