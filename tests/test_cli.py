@@ -2,13 +2,30 @@ import json
 
 import pytest
 
-from cbom.cli import main
+from cbom.cli import build_collectors, main
+from cbom.core.collector import kinds_of
+from cbom.core.pacing import ScanSettings
 from cbom.core.store import ObservationStore
 from cbom.export.validate import validate_cbom
 from cbom.net.crtsh import CtResult
 from helpers.certs import make_leaf_pem
 from helpers.fakes import FakeResolver, ok
 from helpers.servers import free_port, serve
+
+
+@pytest.fixture(autouse=True)
+def offline_dns(monkeypatch):
+    monkeypatch.setattr("cbom.cli.DnsPythonResolver", lambda **kw: FakeResolver({}))
+    def no_fetch(domain, timeout_s):
+        raise AssertionError("MTA-STS policy fetched")
+    monkeypatch.setattr("cbom.cli.fetch_mta_sts_policy", no_fetch)
+
+
+def test_scan_registers_layer_1_1_collectors():
+    collectors = build_collectors(ScanSettings(), ("example.com",))
+    assert [c.name for c in collectors] == [
+        "tls.sslyze", "dns.mailpolicy", "dns.dnssec", "dns.dkim", "dns.dane", "mail.mtasts"]
+    assert kinds_of(collectors) == {"tls": True, "smtp": True, "imap": True, "dns": False}
 
 
 @pytest.fixture(scope="module")
@@ -57,9 +74,9 @@ def test_scan_closed_port_is_undetermined_not_failure(tmp_path, capsys):
     components = json.loads((tmp_path / "cbom.json").read_text())["components"]
     assert any({"name": "cbom:status", "value": "undetermined"} in c.get("properties", [])
                for c in components)
-    assert "1 observations (1 undetermined) -> " in capsys.readouterr().out
+    assert "2 observations (1 undetermined) -> " in capsys.readouterr().out
     assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
-    assert "1 observations (1 undetermined) -> " in capsys.readouterr().out
+    assert "2 observations (1 undetermined) -> " in capsys.readouterr().out
 
 
 def test_scan_summary_counts_only_undetermined_observations(tmp_path, leaf, capsys):

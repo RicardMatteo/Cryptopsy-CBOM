@@ -5,7 +5,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from cbom.collectors.dane import DaneCollector
+from cbom.collectors.dkim import DkimCollector
+from cbom.collectors.dnssec import DnssecCollector
 from cbom.collectors.mailpolicy import MailPolicyCollector
+from cbom.collectors.mtasts import MtaStsCollector
 from cbom.collectors.tls import TlsCollector
 from cbom.core.collector import Collector, CollectorContext, kinds_of
 from cbom.core.pacing import Pacer, ScanSettings
@@ -16,13 +20,22 @@ from cbom.discover import discover, render_targets_file
 from cbom.export.cyclonedx import build_bom, to_json
 from cbom.net.crtsh import fetch_ct_names
 from cbom.net.dns import DnsPythonResolver
+from cbom.net.mtasts import fetch_mta_sts_policy
 
 EXIT_USAGE = 1
 EXIT_INPUT = 2
 
 
-def build_collectors(settings: ScanSettings) -> list[Collector]:
-    return [TlsCollector(), MailPolicyCollector(DnsPythonResolver(timeout_s=settings.network_timeout_s))]
+def build_collectors(settings: ScanSettings, scope: Sequence[str] = ()) -> list[Collector]:
+    r = DnsPythonResolver(timeout_s=settings.network_timeout_s)
+    return [
+        TlsCollector(),
+        MailPolicyCollector(r),
+        DnssecCollector(r),
+        DkimCollector(r),
+        DaneCollector(r, scope),
+        MtaStsCollector(r, fetch_mta_sts_policy),
+    ]
 
 
 def _now() -> datetime:
@@ -73,20 +86,20 @@ def _scan(args: argparse.Namespace) -> int:
         print(message, file=sys.stderr)
         return EXIT_INPUT
     settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout)
-    collectors = build_collectors(settings)
     try:
         text = args.targets.read_text(encoding="utf-8")
     except OSError as err:
         print(f"error: cannot read {args.targets}: {err}", file=sys.stderr)
         return EXIT_USAGE
     try:
-        targets_file = parse_targets_file(text, kinds=kinds_of(collectors))
+        targets_file = parse_targets_file(text, kinds=kinds_of(build_collectors(settings)))
     except TargetsFileError as err:
         print(f"{args.targets.name}: {err}", file=sys.stderr)
         return EXIT_INPUT
     if not targets_file.targets:
         print(f"{args.targets.name}: no approved targets", file=sys.stderr)
         return EXIT_INPUT
+    collectors = build_collectors(settings, targets_file.scope)
     store = ObservationStore(args.db)
     try:
         run = store.start_run(text, _now())
