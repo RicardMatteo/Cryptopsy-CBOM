@@ -6,6 +6,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+from cbom.core.scope import is_valid_host
+
 MAX_POLICY_BYTES = 65536
 _MODES = {"enforce", "testing", "none"}
 
@@ -61,6 +63,8 @@ def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
 
 
 def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
+    if not is_valid_host(domain):
+        raise PolicyFetchError("invalid domain")
     url = f"https://mta-sts.{domain}/.well-known/mta-sts.txt"
     try:
         with _OPENER.open(url, timeout=timeout_s) as resp:
@@ -68,12 +72,13 @@ def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
                 raise PolicyFetchError(f"HTTP {resp.status}")
             body = resp.read(MAX_POLICY_BYTES + 1)
     except urllib.error.HTTPError as exc:
+        exc.close()
         raise PolicyFetchError(f"HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise PolicyFetchError(str(exc.reason)) from exc
     except http.client.HTTPException as exc:
         raise PolicyFetchError(f"{type(exc).__name__}: {exc}") from exc
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise PolicyFetchError(str(exc)) from exc
     if len(body) > MAX_POLICY_BYTES:
         raise PolicyFetchError("policy larger than 64 KiB")

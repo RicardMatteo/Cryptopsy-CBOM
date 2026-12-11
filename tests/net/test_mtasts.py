@@ -88,3 +88,12 @@ def test_environment_proxies_are_ignored(monkeypatch):
     # ...the module's opener, built the same way as in production, must not.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), mtasts._NoRedirect)
     assert not any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers)
+
+
+@pytest.mark.parametrize("domain", ["a..com", "evil.com/x#", "a" * 70 + ".com", ""])
+def test_invalid_domain_is_rejected_without_opening(monkeypatch, domain):
+    opener = FakeOpener(FakeResponse(POLICY.encode()))
+    monkeypatch.setattr(mtasts, "_OPENER", opener)
+    with pytest.raises(PolicyFetchError, match="invalid domain"):
+        fetch_mta_sts_policy(domain, 5.0)
+    assert opener.calls == []
