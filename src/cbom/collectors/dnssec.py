@@ -41,7 +41,7 @@ def dnskey_size(algorithm: int, key: bytes) -> int | None:
 
 
 def zone_dnssec_state(resolver: Resolver, host: str, scope: Sequence[str]) -> tuple[str | None, str]:
-    """(zone apex, "signed"|"unsigned"|"undetermined"); never queries above the scope."""
+    """(zone apex, "signed"|"island"|"unsigned"|"undetermined"); never queries above the scope."""
     labels = normalize_host(host).split(".")
     for i in range(len(labels)):
         name = ".".join(labels[i:])
@@ -54,7 +54,13 @@ def zone_dnssec_state(resolver: Resolver, host: str, scope: Sequence[str]) -> tu
             keys = resolver.query(name, "DNSKEY")
             if keys.status is DnsStatus.ERROR:
                 return name, "undetermined"
-            return name, "signed" if keys.status is DnsStatus.OK and keys.records else "unsigned"
+            if not (keys.status is DnsStatus.OK and keys.records):
+                return name, "unsigned"
+            # DNSKEY without a DS at the parent: an island of security, not chained to the root.
+            ds = resolver.query(name, "DS")
+            if ds.status is DnsStatus.ERROR:
+                return name, "undetermined"
+            return name, "signed" if ds.status is DnsStatus.OK and ds.records else "island"
     return None, "undetermined"
 
 

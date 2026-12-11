@@ -10,7 +10,7 @@ from helpers.factories import make_ctx
 from helpers.fakes import FakeResolver, ok
 
 DOMAIN = Target("dns", "example.com")
-SIGNED = {("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK)}
+SIGNED = {("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK), ("example.com", "DS"): ok(DS)}
 
 
 def collect(table):
@@ -114,3 +114,16 @@ def test_cname_declared_name_does_not_report_provider_keys():
     (zone,) = DnssecCollector(resolver).collect(DOMAIN, make_ctx([DOMAIN]))
     assert zone.kind is AssetKind.DNSSEC_ZONE and zone.determined is False
     assert zone.attributes == {"reason": "not a zone apex (CNAME to shops.provider.net)"}
+
+
+def test_zone_with_dnskey_but_no_ds_is_an_island():
+    table = {("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK)}
+    assert zone_dnssec_state(FakeResolver(table), "example.com", ("example.com",)) == ("example.com", "island")
+    nodata = {**table, ("example.com", "DS"): DnsAnswer(DnsStatus.NODATA)}
+    assert zone_dnssec_state(FakeResolver(nodata), "example.com", ("example.com",)) == ("example.com", "island")
+
+
+def test_ds_error_makes_zone_state_undetermined():
+    table = {("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK),
+             ("example.com", "DS"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL")}
+    assert zone_dnssec_state(FakeResolver(table), "example.com", ("example.com",)) == ("example.com", "undetermined")

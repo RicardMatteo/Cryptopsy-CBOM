@@ -3,7 +3,7 @@ from cbom.collectors.dane import DaneCollector
 from cbom.core.model import AssetKind, Method
 from cbom.core.scope import OutOfScopeError, Target
 from cbom.net.dns import DnsAnswer, DnsStatus
-from helpers.dnsdata import KSK, SOA, TLSA_HASH
+from helpers.dnsdata import DS, KSK, SOA, TLSA_HASH
 from helpers.factories import make_ctx
 from helpers.fakes import FakeResolver, ok
 
@@ -17,7 +17,7 @@ def collect(table, target=MX):
 
 def test_tlsa_records_with_signed_zone():
     _, (obs,) = collect({("_25._tcp.mx.example.com", "TLSA"): ok(f"3 1 1 {TLSA_HASH}", f"2 0 1 {'ab' * 32}"),
-                         ("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK)})
+                         ("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK), ("example.com", "DS"): ok(DS)})
     assert obs.kind is AssetKind.DANE and obs.key == "dane:_25._tcp.mx.example.com"
     assert obs.target == "smtp://mx.example.com:25" and obs.source == "dns.dane"
     assert obs.method is Method.DETECTED and obs.determined
