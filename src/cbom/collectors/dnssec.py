@@ -76,6 +76,9 @@ class DnssecCollector:
         keys = self._resolver.query(domain, "DNSKEY")
         if keys.status is DnsStatus.ERROR:
             return unknown(f"DNS error: {keys.error}")
+        if keys.canonical_name is not None:
+            # The DNSKEYs belong to the CNAME target's zone, not to this name.
+            return unknown(f"not a zone apex (CNAME to {keys.canonical_name})")
         present = keys.status is DnsStatus.OK and bool(keys.records)
         if not present:
             # No DNSKEY: an absence only if the name really is a zone apex.

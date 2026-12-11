@@ -106,3 +106,11 @@ def test_non_apex_declared_name_is_undetermined():                      # contro
     (zone,) = DnssecCollector(resolver).collect(target, make_ctx([target]))
     assert zone.key == "dnssec:app.example.com" and zone.determined is False
     assert zone.attributes == {"reason": "not a zone apex"}
+
+
+def test_cname_declared_name_does_not_report_provider_keys():
+    resolver = FakeResolver({("example.com", "DNSKEY"): DnsAnswer(
+        DnsStatus.OK, (KSK,), canonical_name="shops.provider.net")})
+    (zone,) = DnssecCollector(resolver).collect(DOMAIN, make_ctx([DOMAIN]))
+    assert zone.kind is AssetKind.DNSSEC_ZONE and zone.determined is False
+    assert zone.attributes == {"reason": "not a zone apex (CNAME to shops.provider.net)"}
