@@ -154,3 +154,16 @@ def test_missing_output_directory_fails_before_any_work(tmp_path, leaf, capsys):
     assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(missing)]) == 2
     assert "output directory" in capsys.readouterr().err
     assert not (tmp_path / "m.sqlite").exists()
+
+
+def test_scan_reports_progress_per_target_on_stderr(tmp_path, leaf, capsys):
+    closed = free_port()
+    with serve(*leaf) as srv:
+        assert scan(tmp_path, f"scope localhost\ntls localhost:{srv.port}\n"
+                              f"tls localhost:{closed}\n") == 0
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("[1/2] ") and lines[0].endswith(f":{srv.port} ok")
+    assert lines[1].endswith(" 1 undetermined") and lines[1].startswith("[2/2] ")
+    assert "[" not in captured.out

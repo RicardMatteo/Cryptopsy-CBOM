@@ -1,5 +1,5 @@
 """Guarded scan runner: scope check first, then paced collection."""
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from cbom.core.collector import Collector, CollectorContext
@@ -16,12 +16,14 @@ class ScanSummary:
 
 
 def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: ObservationStore,
-             run_id: str, ctx: CollectorContext, pacer: Pacer) -> ScanSummary:
+             run_id: str, ctx: CollectorContext, pacer: Pacer,
+             progress: Callable[[int, int, Target, int], None] | None = None) -> ScanSummary:
     for target in targets:
         ctx.guard.check(target)
     total = failed = 0
-    for target in targets:
+    for index, target in enumerate(targets, 1):
         pacer.wait()
+        target_failed = 0
         for collector in collectors:
             if target.kind not in collector.kinds:
                 continue
@@ -30,6 +32,7 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
                     store.append(run_id, observation)
                     total += 1
                     failed += not observation.determined
+                    target_failed += not observation.determined
             except OutOfScopeError:
                 raise
             except Exception as exc:
@@ -38,4 +41,7 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
                     f"{collector.name} failed: {type(exc).__name__}: {exc}", ctx.now()))
                 total += 1
                 failed += 1
+                target_failed += 1
+        if progress is not None:
+            progress(index, len(targets), target, target_failed)
     return ScanSummary(observations=total, undetermined=failed)

@@ -104,12 +104,18 @@ def _scan(args: argparse.Namespace) -> int:
     try:
         run = store.start_run(text, _now())
         ctx = CollectorContext(ScopeGuard(targets_file.targets), settings, _now)
-        run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s))
+        run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
+                 progress=_print_progress)
         count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()
     print(f"{count} observations ({gaps} undetermined) -> {args.output}")
     return 0
+
+
+def _print_progress(index: int, total: int, target, undetermined: int) -> None:
+    state = f"{undetermined} undetermined" if undetermined else "ok"
+    print(f"[{index}/{total}] {target.uri} {state}", file=sys.stderr, flush=True)
 
 
 def _export(args: argparse.Namespace) -> int:

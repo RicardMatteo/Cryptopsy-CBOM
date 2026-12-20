@@ -91,3 +91,9 @@ def test_failing_dns_type_collector_does_not_invent_a_service_gap(store):
     assert err.key == "collector-error:dns.crash:tls://a.example.com:443"
     assert err.attributes["reason"] == "dns.crash failed: ValueError: bad rrset"
     assert any(o.key == "protocol:a.example.com" for o in obs)
+
+def test_progress_callback_gets_index_total_target_and_undetermined_count(store):
+    spy, run, seen = SpyCollector(fail_on=A), store.start_run("t", T0), []
+    run_scan([A, B], [spy], store, run.run_id, make_ctx([A, B]), CountingPacer(),
+             progress=lambda i, n, target, u: seen.append((i, n, target, u)))
+    assert seen == [(1, 2, A, 1), (2, 2, B, 0)]
