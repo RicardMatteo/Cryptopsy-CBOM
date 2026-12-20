@@ -66,25 +66,37 @@ def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
     return MtaStsPolicy(mode=mode, mx=tuple(mx), max_age=max_age)
 
 
+def _read_bounded(resp, budget: float, clock: Callable[[], float], started: float | None = None) -> bytes:
+    """Read the body (at most MAX_POLICY_BYTES + 1) within `budget` seconds of `started`.
+
+    `read1` returns after one underlying read, so the deadline is checked between every
+    packet. Limit: the deadline is not enforced while response headers are still arriving
+    (urllib's timeout there is per socket operation).
+    """
+    started = clock() if started is None else started
+    body = b""
+    while len(body) <= MAX_POLICY_BYTES:
+        chunk = resp.read1(min(_CHUNK, MAX_POLICY_BYTES + 1 - len(body)))
+        if not chunk:
+            break
+        body += chunk
+        if clock() - started > budget:
+            raise PolicyFetchError(f"policy fetch exceeded {budget:g} s")
+    return body
+
+
 def fetch_mta_sts_policy(domain: str, timeout_s: float,
                          clock: Callable[[], float] = time.monotonic) -> str:
     if not is_valid_host(domain):
         raise PolicyFetchError("invalid domain")
     url = f"https://mta-sts.{domain}/.well-known/mta-sts.txt"
     budget = timeout_s * DEADLINE_FACTOR
-    deadline = clock() + budget
+    started = clock()
     try:
         with _OPENER.open(url, timeout=timeout_s) as resp:
             if resp.status != 200:
                 raise PolicyFetchError(f"HTTP {resp.status}")
-            body = b""
-            while len(body) <= MAX_POLICY_BYTES:
-                chunk = resp.read(min(_CHUNK, MAX_POLICY_BYTES + 1 - len(body)))
-                if not chunk:
-                    break
-                body += chunk
-                if clock() > deadline:
-                    raise PolicyFetchError(f"policy fetch exceeded {budget:g} s")
+            body = _read_bounded(resp, budget, clock, started)
     except urllib.error.HTTPError as exc:
         exc.close()
         raise PolicyFetchError(f"HTTP {exc.code}") from exc

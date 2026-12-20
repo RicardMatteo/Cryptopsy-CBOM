@@ -99,17 +99,65 @@ def test_invalid_domain_is_rejected_without_opening(monkeypatch, domain):
     assert opener.calls == []
 
 
-class DripResponse(FakeResponse):
-    """Hands out one byte per read, as a slow-drip server would."""
-    def read(self, n=-1):
-        return super().read(1)
+def _drip_server(body: bytes, *, chunked: bool = False, delay: float = 0.05):
+    import http.server
+    import threading
+    import time
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                for byte in body:
+                    piece = bytes([byte])
+                    self.wfile.write(b"1\r\n" + piece + b"\r\n" if chunked else piece)
+                    self.wfile.flush()
+                    time.sleep(delay)
+                if chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
-def test_overall_deadline_stops_a_slow_drip(monkeypatch):
-    monkeypatch.setattr(mtasts, "_OPENER", FakeOpener(DripResponse(b"a" * 100)))
-    ticks = iter(range(0, 1000, 4))
-    with pytest.raises(PolicyFetchError, match="policy fetch exceeded 15 s"):
-        fetch_mta_sts_policy("example.com", 5.0, clock=lambda: float(next(ticks)))
+def test_slow_drip_server_hits_the_deadline_quickly():
+    import time
+    import urllib.request
+    server = _drip_server(b"a" * 400)           # would take ~20 s to finish
+    try:
+        started = time.monotonic()
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as resp:
+            with pytest.raises(PolicyFetchError, match="policy fetch exceeded 0.3 s"):
+                mtasts._read_bounded(resp, 0.3, time.monotonic)
+        assert time.monotonic() - started < 3
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_bounded_read_returns_whole_body_from_a_real_server(chunked):
+    import time
+    import urllib.request
+    body = POLICY.encode() * 3
+    server = _drip_server(body, chunked=chunked, delay=0.0)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as resp:
+            assert mtasts._read_bounded(resp, 10, time.monotonic) == body
+    finally:
+        server.shutdown()
 
 
 def test_fast_fetch_is_within_the_deadline(monkeypatch):
