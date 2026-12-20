@@ -122,6 +122,9 @@ def _export(args: argparse.Namespace) -> int:
     if (message := _output_dir_error(args.output)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
+    if not args.db.is_file():
+        print(f"no such database: {args.db}", file=sys.stderr)
+        return EXIT_USAGE
     store = ObservationStore(args.db)
     try:
         if args.run is None:

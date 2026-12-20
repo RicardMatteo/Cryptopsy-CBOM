@@ -101,7 +101,15 @@ def test_export_regenerates_without_scanning(tmp_path, leaf, monkeypatch):
     assert json.loads(again.read_text())["components"] == first
 
 
+def test_export_missing_database_creates_nothing(tmp_path, capsys):
+    db = tmp_path / "missing.sqlite"
+    assert main(["export", "--db", str(db), "--output", str(tmp_path / "c.json")]) == 1
+    assert f"no such database: {db}" in capsys.readouterr().err
+    assert not db.exists()
+
+
 def test_export_without_runs_fails(tmp_path, capsys):
+    ObservationStore(tmp_path / "m.sqlite").close()
     assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "c.json")]) == 1
     assert "no scan run" in capsys.readouterr().err
 
