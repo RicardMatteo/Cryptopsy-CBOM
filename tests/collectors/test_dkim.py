@@ -3,7 +3,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cbom.collectors.dkim import GENERIC_SELECTORS, DkimCollector, selectors_for
-from cbom.core.model import AssetKind, Method
+from cbom.core.model import AssetKind, Confidence, Method
 from cbom.core.scope import OutOfScopeError, Target
 from cbom.net.dns import DnsAnswer, DnsStatus
 from helpers.factories import make_ctx
@@ -45,6 +45,7 @@ def test_rsa_key_found_through_cname():
     key = obs["dkim:example.com:protonmail"]
     assert key.kind is AssetKind.DKIM_KEY and key.method is Method.DETECTED and key.determined
     assert key.target == "dns://example.com" and key.source == "dns.dkim"
+    assert key.confidence is Confidence.HIGH
     assert key.attributes == {"domain": "example.com", "selector": "protonmail", "record": record,
                               "cname": PROTON_CNAME, "revoked": False, "algorithm": "RSA", "size": 2048}
 
@@ -160,7 +161,10 @@ def test_probe_error_keeps_the_keys_and_reports_the_unchecked_wildcard():
     found = collect({**probe_error, ("default._domainkey.example.com", "TXT"): ok(record)})
     assert list(found) == ["dkim:example.com:default", "dkim:example.com:unknown-selectors"]
     gap = found["dkim:example.com:unknown-selectors"]
-    assert found["dkim:example.com:default"].determined and not gap.determined
+    key = found["dkim:example.com:default"]
+    assert key.determined and not gap.determined
+    assert key.partial_gaps == ("dkim:selector: wildcard check failed: timed out",)  # may be the wildcard's record
+    assert key.confidence is Confidence.MEDIUM
     assert gap.attributes["reason"] == "wildcard check failed: timed out"
     (gap,) = collect(probe_error).values()
     assert gap.attributes["reason"].startswith("no DKIM key at known selectors (probed: ")

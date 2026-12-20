@@ -8,7 +8,7 @@ def test_confidence_is_derived_from_method():
     assert confidence_for(Method.INFERRED) is Confidence.MEDIUM
     assert confidence_for(Method.INFERRED, weak=True) is Confidence.LOW
     assert confidence_for(Method.DECLARED) is Confidence.LOW
-    assert confidence_for(Method.DETECTED, weak=True) is Confidence.HIGH
+    assert confidence_for(Method.DETECTED, weak=True) is Confidence.MEDIUM  # seen, but not fully confirmed
 
 def test_observation_confidence_follows_method():
     assert make_observation(method=Method.INFERRED).confidence is Confidence.MEDIUM

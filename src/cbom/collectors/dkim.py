@@ -111,7 +111,7 @@ class DkimCollector:
                         wildcarded = True
                         continue
                     out.append(self._key(target, ctx, domain, selector, txt, tags,
-                                         answer.canonical_name))
+                                         answer.canonical_name, wildcard_error))
                     break
         reasons = []
         if wildcarded:
@@ -130,7 +130,7 @@ class DkimCollector:
                            target.uri, SOURCE, "; ".join(reasons), ctx.now())
         return [*out, gap]
 
-    def _key(self, target, ctx, domain, selector, record, tags, cname) -> Observation:
+    def _key(self, target, ctx, domain, selector, record, tags, cname, wildcard_error) -> Observation:
         k = tags.get("k", "rsa").lower()
         p = tags["p"]
         attrs = {"domain": domain, "selector": selector, "record": record, "cname": cname,
@@ -149,5 +149,8 @@ class DkimCollector:
                 kind=AssetKind.DKIM_KEY, key=key, target=target.uri, source=SOURCE,
                 method=Method.DETECTED, observed_at=ctx.now(), determined=False,
                 attributes={**attrs, "reason": f"unparseable DKIM public key: {reason}"})
+        if wildcard_error is not None:  # the record may be a wildcard's, the selector a mere guess
+            attrs["gaps"] = [f"dkim:selector: wildcard check failed: {wildcard_error}"]
         return Observation(kind=AssetKind.DKIM_KEY, key=key, target=target.uri, source=SOURCE,
-                           method=Method.DETECTED, observed_at=ctx.now(), attributes=attrs)
+                           method=Method.DETECTED, observed_at=ctx.now(), attributes=attrs,
+                           weak=wildcard_error is not None)

@@ -33,9 +33,9 @@ class AssetKind(StrEnum):
 
 
 def confidence_for(method: Method, *, weak: bool = False) -> Confidence:
-    """Confidence derived from the method; `weak` only matters for INFERRED."""
+    """Confidence derived from the method, one step lower when the collector marks its evidence `weak`."""
     if method is Method.DETECTED:
-        return Confidence.HIGH
+        return Confidence.MEDIUM if weak else Confidence.HIGH
     if method is Method.INFERRED and not weak:
         return Confidence.MEDIUM
     return Confidence.LOW
