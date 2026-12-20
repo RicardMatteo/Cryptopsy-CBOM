@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cbom.collectors.dnssec import DnssecCollector, dnskey_size, key_tag, zone_dnssec_state
@@ -6,11 +7,16 @@ from cbom.core.model import AssetKind, Method
 from cbom.core.scope import OutOfScopeError, Target
 from cbom.net.dns import DnsAnswer, DnsStatus
 from helpers.dnsdata import DS, KEY_B64, KSK, SOA, ZSK
+from helpers.exportdoc import export_doc
 from helpers.factories import make_ctx
 from helpers.fakes import FakeResolver, ok
 
 DOMAIN = Target("dns", "example.com")
 SIGNED = {("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK), ("example.com", "DS"): ok(DS)}
+
+
+KEY_HASH = hashlib.sha256(base64.b64decode(KEY_B64)).hexdigest()[:16]
+KSK_KEY, ZSK_KEY = (f"dnskey:example.com:13:{tag}:{KEY_HASH}" for tag in (2371, 2370))
 
 
 def collect(table):
@@ -33,12 +39,12 @@ def test_key_sizes():
 
 def test_signed_zone_yields_zone_and_keys():
     obs = collect({("example.com", "DNSKEY"): ok(KSK, ZSK), ("example.com", "DS"): ok(DS)})
-    assert set(obs) == {"dnssec:example.com", "dnskey:example.com:13:2371", "dnskey:example.com:13:2370"}
+    assert set(obs) == {"dnssec:example.com", KSK_KEY, ZSK_KEY}
     assert obs["dnssec:example.com"].attributes == {"domain": "example.com", "present": True, "ds_records": [DS]}
-    assert obs["dnskey:example.com:13:2371"].attributes == {
+    assert obs[KSK_KEY].attributes == {
         "domain": "example.com", "flags": 257, "algorithm": 13, "algorithm_name": "ECDSAP256SHA256",
         "key_tag": 2371, "role": "KSK", "size": 256}
-    assert obs["dnskey:example.com:13:2370"].attributes["role"] == "ZSK"
+    assert obs[ZSK_KEY].attributes["role"] == "ZSK"
     assert all(o.method is Method.DETECTED and o.source == "dns.dnssec" and o.target == "dns://example.com"
                and o.determined for o in obs.values())
 
@@ -61,7 +67,7 @@ def test_ds_error_keeps_keys():                                         # Review
                    ("example.com", "DS"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL")})
     assert obs["dnssec:example.com"].attributes["ds_records"] is None
     assert obs["dnssec:example.com"].partial_gaps[0].startswith("dnssec:ds_status: DNS error: ")
-    assert "dnskey:example.com:13:2371" in obs
+    assert KSK_KEY in obs
 
 
 def test_guard_is_checked_before_any_query():
@@ -128,3 +134,16 @@ def test_ds_error_makes_zone_state_undetermined():
     table = {("example.com", "SOA"): ok(SOA), ("example.com", "DNSKEY"): ok(KSK),
              ("example.com", "DS"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL")}
     assert zone_dnssec_state(FakeResolver(table), "example.com", ("example.com",)) == ("example.com", "undetermined")
+
+
+def test_two_keys_with_the_same_tag_stay_two_keys():
+    key = base64.b64decode(KEY_B64)
+    swapped = key[2:4] + key[:2] + key[4:]  # the tag is a sum of 16-bit words: their order does not change it
+    assert swapped != key and key_tag(257, 3, 13, swapped) == key_tag(257, 3, 13, key)
+    obs = DnssecCollector(FakeResolver({
+        ("example.com", "DNSKEY"): ok(KSK, f"257 3 13 {base64.b64encode(swapped).decode()}"),
+        ("example.com", "DS"): ok(DS)})).collect(DOMAIN, make_ctx([DOMAIN]))
+    keys = [o for o in obs if o.kind is AssetKind.DNSSEC_KEY]
+    assert len({o.key for o in keys}) == 2 and {o.attributes["key_tag"] for o in keys} == {2371}
+    doc = export_doc(obs)
+    assert {o.key for o in keys} <= {c["bom-ref"] for c in doc["components"]}

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import ssl
 
@@ -11,7 +12,7 @@ from cbom.cli import main
 from cbom.export.validate import validate_cbom
 from cbom.net.dns import DnsAnswer, DnsStatus
 from helpers.certs import make_leaf_pem
-from helpers.dnsdata import DS, KSK, SOA, TLSA_HASH, ZSK
+from helpers.dnsdata import DS, KEY_B64, KSK, SOA, TLSA_HASH, ZSK
 from helpers.exportdoc import component, props
 from helpers.fakes import FakeResolver, ok
 from helpers.servers import serve
@@ -19,6 +20,7 @@ from helpers.sysresolver import SystemResolver
 
 DKIM_P = base64.b64encode(rsa.generate_private_key(65537, 2048).public_key().public_bytes(
     serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+KEY_HASH = hashlib.sha256(base64.b64decode(KEY_B64)).hexdigest()[:16]
 PROTON_CNAME = "protonmail.domainkey.d1.domains.proton.ch"
 POLICY = "version: STSv1\nmode: enforce\nmx: mail.protonmail.ch\nmx: mailsec.protonmail.ch\nmax_age: 604800\n"
 TABLE = {
@@ -82,10 +84,10 @@ def test_scan_inventories_every_layer_1_1_source(tmp_path, leaf, offline):
         assert props(component(doc, "tls-group:X25519MLKEM768"))["cbom:pqc"] == ["hybrid"]
     # 2. DNSSEC
     assert props(component(doc, "dnssec:example.com"))["cbom:dnssec:present"] == ["true"]
-    ksk = component(doc, "dnskey:example.com:13:2371")
+    ksk = component(doc, f"dnskey:example.com:13:2371:{KEY_HASH}")
     assert props(ksk)["cbom:dnssec:role"] == ["KSK"]
     assert ksk["cryptoProperties"]["relatedCryptoMaterialProperties"]["size"] == 256
-    assert props(component(doc, "dnskey:example.com:13:2370"))["cbom:dnssec:role"] == ["ZSK"]
+    assert props(component(doc, f"dnskey:example.com:13:2370:{KEY_HASH}"))["cbom:dnssec:role"] == ["ZSK"]
     assert component(doc, "dnssec-alg:13")["name"] == "ECDSAP256SHA256"
     # 3. DKIM through a provider CNAME
     dkim = component(doc, "dkim:example.com:protonmail")

@@ -1,5 +1,6 @@
 """DNSSEC: DNSKEY/DS of a declared domain, and the DNSSEC state of a name's zone."""
 import base64
+import hashlib
 from collections.abc import Sequence
 
 from cbom.core.collector import CollectorContext
@@ -107,8 +108,9 @@ class DnssecCollector:
             flags, protocol, algorithm = int(flags_s), int(protocol_s), int(algorithm_s)
             key = base64.b64decode(key_b64)
             tag = key_tag(flags, protocol, algorithm, key)
+            digest = hashlib.sha256(key).hexdigest()[:16]  # the tag is a checksum: two keys may share it
             out.append(Observation(
-                kind=AssetKind.DNSSEC_KEY, key=f"dnskey:{domain}:{algorithm}:{tag}",
+                kind=AssetKind.DNSSEC_KEY, key=f"dnskey:{domain}:{algorithm}:{tag}:{digest}",
                 target=target.uri, source=SOURCE, method=Method.DETECTED, observed_at=ctx.now(),
                 attributes={"domain": domain, "flags": flags, "algorithm": algorithm,
                             "algorithm_name": DNSSEC_ALGORITHMS.get(algorithm, f"ALG{algorithm}"),
