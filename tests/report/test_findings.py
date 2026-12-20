@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from cbom.core.model import AssetKind
+from cbom.core.model import AssetKind, undetermined
 from cbom.report.findings import evaluate
 from cbom.report.rules import RULES, Level
 from helpers.factories import T0, make_observation
@@ -87,6 +87,8 @@ def dane(dnssec="unsigned", present=True, **kw):
     ("dmarc-weak", [dmarc(present=False)]),
     ("dmarc-weak", [dmarc(policy="none")]),
     ("dmarc-weak", [dmarc(policy="NONE")]),
+    ("dmarc-weak", [dmarc(policy=None)]),
+    ("dmarc-weak", [dmarc(policy="rejected")]),
     ("tlsa-unsigned", [dane("unsigned")]),
     ("tlsa-unsigned", [dane("island")]),
     ("dnssec-no-ds", [zone()]),
@@ -107,6 +109,8 @@ def test_rule_triggers_alone(rule, observations):
     [dmarc(), dane("signed"), dane("undetermined"), dane(None, present=False), zone(["1 8 2 ab"])],
     [zone(present=False)],
     [dmarc(policy="quarantine")],
+    [dmarc(policy="Reject")],
+    [obs(AssetKind.MAIL_POLICY, "dmarc:example.com", DNS, policy="dmarc", domain="example.com", present=True)],
     [obs(AssetKind.MAIL_POLICY, "spf:example.com", DNS, policy="spf", domain="example.com", present=False)],
     [dkim(size=None, revoked=True)],
     [dnskey(size=256, algorithm=13)],
@@ -176,7 +180,36 @@ def test_parent_dmarc_covers_subdomain():
     assert ids(sub, dmarc("ample.com")) == {"dmarc-weak"}             # not a parent: no label boundary
     (finding,) = evaluate([sub, dmarc(present=False)])
     assert len(finding.places) == 2
-    assert ids(sub, dmarc(determined=False)) == {"dmarc-weak"}
+
+
+@pytest.mark.parametrize("parent, expected", [
+    (undetermined(AssetKind.MAIL_POLICY, "dmarc:example.com", DNS, "dns.mailpolicy", "DNS error: x", T0), set()),
+    (undetermined(AssetKind.COLLECTOR_ERROR, f"collector-error:dns.mailpolicy:{DNS}", DNS, "dns.mailpolicy",
+                  "x", T0), set()),
+    (undetermined(AssetKind.COLLECTOR_ERROR, f"collector-error:dns.dkim:{DNS}", DNS, "dns.dkim", "x", T0),
+     {"dmarc-weak"}),
+    (undetermined(AssetKind.MAIL_POLICY, "spf:example.com", DNS, "dns.mailpolicy", "DNS error: x", T0),
+     {"dmarc-weak"}),
+    (undetermined(AssetKind.MAIL_POLICY, "dmarc:ample.com", "dns://ample.com", "dns.mailpolicy", "x", T0),
+     {"dmarc-weak"}),
+])
+def test_missing_dmarc_depends_on_an_undetermined_parent(parent, expected):
+    assert ids(dmarc("mail.example.com", present=False), parent) == expected
+
+
+@pytest.mark.parametrize("policy, detail", [
+    (None, "aucune règle « p= » : équivaut au mieux à « p=none »"),
+    ("rejected", "règle « p=rejected » non valide : équivaut au mieux à « p=none »"),
+])
+def test_dmarc_without_usable_policy_is_named(policy, detail):
+    (finding,) = evaluate([dmarc(policy=policy)])
+    assert [p.detail for p in finding.places] == [detail]
+
+
+def test_tlsa_rule_cites_the_general_and_the_smtp_source():
+    (finding,) = evaluate([dane()])
+    assert [(s.label, s.reference) for s in finding.rule.sources] == [
+        ("RFC 6698", "§4.1"), ("RFC 7672", "§2.1 et §2.2 (SMTP)")]
 
 
 def test_tls13_unknown_is_silent():

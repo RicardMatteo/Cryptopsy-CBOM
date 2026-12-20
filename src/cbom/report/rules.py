@@ -89,18 +89,18 @@ RULES: tuple[Rule, ...] = (
          "Retirez les suites listées et ne gardez que des suites ECDHE ou, à défaut, DHE.",
          (_anssi_tls("R6"),)),
     Rule("dmarc-weak", Level.MEDIUM, "DMARC absent ou limité à l'observation",
-         "Sans règle DMARC, ou avec « p=none », rien ne demande aux messageries de bloquer les courriels qui "
+         "Sans règle DMARC valide, ou avec « p=none », rien ne demande aux messageries de bloquer les courriels qui "
          "usurpent votre domaine. Si l'enregistrement est absent, un domaine parent non vérifié par ce scan peut "
          "toutefois en fournir un.",
          "Publiez un enregistrement DMARC avec « p=none » et une adresse de rapports, corrigez les envois "
          "légitimes signalés, puis passez à « p=quarantine » ou « p=reject ».",
-         (_rfc(9989, "§4.10.1 et §5.1.7"),)),
+         (_rfc(9989, "§4.7, §4.10.1 et §5.1.7"),)),
     Rule("tlsa-unsigned", Level.MEDIUM, "Enregistrement DANE publié sans DNSSEC valide",
          "Un enregistrement TLSA n'a de valeur que si sa zone est signée et rattachée à sa zone parente. "
          "Ici, les clients l'ignorent : la protection attendue n'existe pas.",
          "Signez la zone avec DNSSEC et publiez l'enregistrement DS chez le parent, ou retirez les "
          "enregistrements TLSA.",
-         (_rfc(7672, "§2.1 et §2.2"),)),
+         (_rfc(6698, "§4.1"), _rfc(7672, "§2.1 et §2.2 (SMTP)"))),
     Rule("dnssec-no-ds", Level.MEDIUM, "DNSSEC activé sans enregistrement DS chez le parent",
          "La zone publie des clés DNSSEC, mais la zone parente ne les référence pas. Les résolveurs ne peuvent "
          "donc pas vérifier les réponses, et DNSSEC n'apporte en pratique aucune protection.",

@@ -12,6 +12,8 @@ _SSL = ("SSLv2", "SSLv3")
 _OLD_TLS = ("TLSv1.0", "TLSv1.1")
 _BEFORE_TLS13 = (*_SSL, *_OLD_TLS, "TLSv1.2")
 _DNSSEC_RSA = (5, 7, 8, 10)
+# RFC 9989 section 4.10.1: p=none when the record has a valid rua, no DMARC processing otherwise.
+_AS_NONE = "équivaut au mieux à « p=none »"
 
 
 @dataclass(frozen=True)
@@ -128,16 +130,34 @@ def _tls_no_pfs(observations):
             yield _place(o.attributes["version"], ", ".join(static), o)
 
 
+def _dmarc_unknown(observations: Sequence[Observation]) -> Iterator[str]:
+    """Domains whose DMARC lookup did not succeed: such a gap has no `domain` attribute."""
+    for o in observations:
+        if o.determined:
+            continue
+        if o.kind is AssetKind.MAIL_POLICY and o.key.startswith("dmarc:"):
+            yield o.key.removeprefix("dmarc:")
+        elif o.kind is AssetKind.COLLECTOR_ERROR and o.source == "dns.mailpolicy":
+            yield o.target.partition("://")[2]
+
+
 def _dmarc_weak(observations):
     records = [o for o in _known(observations, AssetKind.MAIL_POLICY)
                if o.attributes.get("policy") == "dmarc" and o.attributes.get("domain")]
-    published = {o.attributes["domain"] for o in records if o.attributes.get("present")}
+    # A parent domain provides the policy, or may do so when its own lookup failed.
+    parents = {o.attributes["domain"] for o in records if o.attributes.get("present")} | {*_dmarc_unknown(observations)}
     for o in records:
         domain, present = o.attributes["domain"], o.attributes.get("present")
-        if present is False and not any(domain.endswith(f".{parent}") for parent in published):
+        if present is False and not any(domain.endswith(f".{parent}") for parent in parents):
             yield _place(domain, "aucun enregistrement DMARC", o)
-        elif present and (o.attributes.get("dmarc_policy") or "").lower() == "none":
-            yield _place(domain, "p=none", o)
+        elif present and "dmarc_policy" in o.attributes:
+            policy = o.attributes["dmarc_policy"]
+            if not policy:
+                yield _place(domain, f"aucune règle « p= » : {_AS_NONE}", o)
+            elif policy.lower() == "none":
+                yield _place(domain, "p=none", o)
+            elif policy.lower() not in ("quarantine", "reject"):
+                yield _place(domain, f"règle « p={policy} » non valide : {_AS_NONE}", o)
 
 
 def _tlsa_unsigned(observations):
