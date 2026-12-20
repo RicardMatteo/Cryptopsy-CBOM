@@ -78,7 +78,9 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 
 Chaque scan est un « run » enregistré dans le fichier SQLite.
 
-Scan interrompu (Ctrl-C) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130. Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Ces cibles comptent dans `(U undetermined)`, mais pas dans `N observations`. Un second Ctrl-C arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
+Les fichiers de sortie (cibles et CBOM) sont écrits à part puis renommés : jamais de fichier à moitié écrit. Si le fichier `--output` d'un scan existe déjà, il est supprimé au démarrage, une fois les vérifications passées et avant la première collecte : après un arrêt brutal, l'ancien CBOM ne peut pas être pris pour le nouveau. Donner un autre nom pour garder l'ancien.
+
+Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Ces cibles comptent dans `(U undetermined)`, mais pas dans `N observations`. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
 
 ### 4. Export sans rescanner
 
@@ -89,7 +91,7 @@ cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 
 L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
-Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie ou de base inexistant, sortie qui est un dossier), 130 scan interrompu par Ctrl-C (CBOM incomplet écrit).
+Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie ou de base inexistant, sortie qui est un dossier, dans un dossier non accessible en écriture, ou identique à un fichier d'entrée), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM incomplet écrit).
 
 ## Lire le CBOM
 

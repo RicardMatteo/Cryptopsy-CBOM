@@ -1,8 +1,10 @@
 """Command line: discover candidate targets, scan the approved ones, export the CBOM."""
 import argparse
+import signal
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,10 +25,12 @@ from cbom.export.cyclonedx import build_bom, to_json
 from cbom.net.crtsh import fetch_ct_names
 from cbom.net.dns import DnsPythonResolver
 from cbom.net.mtasts import fetch_mta_sts_policy
+from cbom.output import OutputError, output_error, path_error, remove_output, write_output
 
 EXIT_USAGE = 1
 EXIT_INPUT = 2
-EXIT_INTERRUPTED = 130
+EXIT_INTERRUPTED = 130  # 128 + SIGINT
+EXIT_TERMINATED = 143  # 128 + SIGTERM
 
 
 def build_collectors(settings: ScanSettings, scope: Sequence[str] = ()) -> list[Collector]:
@@ -48,7 +52,7 @@ def _now() -> datetime:
 def _write_cbom(observations: Sequence[Observation], run: RunInfo, state: RunState,
                 output: Path) -> tuple[int, str]:
     """Write the CBOM; return (stored observations, gaps as text), unfinished targets being undetermined."""
-    output.write_text(to_json(build_bom(observations, run, state)), encoding="utf-8")
+    write_output(output, to_json(build_bom(observations, run, state)))
     undetermined = sum(not o.determined for o in observations) + len(state.missing)
     return len(observations), _gaps_text(undetermined, sum(bool(o.partial_gaps) for o in observations))
 
@@ -61,12 +65,21 @@ def _targets_done(state: RunState) -> str:
     return f"{state.planned - len(state.missing)}/{state.planned} targets completed"
 
 
-def _path_error(name: str, path: Path) -> str | None:
-    if not path.parent.is_dir():
-        return f"error: {name} directory {path.parent} does not exist or is not a directory"
-    if path.is_dir():
-        return f"error: {name} {path} is a directory"
-    return None
+class _Terminated(KeyboardInterrupt):
+    """SIGTERM, handled like Ctrl-C."""
+
+
+@contextmanager
+def _sigterm_interrupts() -> Iterator[None]:
+    """Raise _Terminated on the first SIGTERM; a second one kills, like a second Ctrl-C."""
+    def terminate(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        raise _Terminated
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _discover(args: argparse.Namespace) -> int:
@@ -74,7 +87,7 @@ def _discover(args: argparse.Namespace) -> int:
         if not is_valid_host(normalize_host(domain)):
             print(f"error: invalid domain '{domain}'", file=sys.stderr)
             return EXIT_INPUT
-    if (message := _path_error("output", args.output)):
+    if (message := output_error(args.output)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
     if args.output.exists() and not args.force:
@@ -88,14 +101,14 @@ def _discover(args: argparse.Namespace) -> int:
     )
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    args.output.write_text(render_targets_file(result, _now()), encoding="utf-8")
+    write_output(args.output, render_targets_file(result, _now()))
     proposed = sum(c.proposed for c in result.candidates)
     print(f"{proposed} proposed targets -> {args.output}")
     return 0
 
 
 def _scan(args: argparse.Namespace) -> int:
-    if (message := _path_error("output", args.output) or _path_error("database", args.db)):
+    if (message := path_error("database", args.db) or output_error(args.output, args.targets, args.db)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
     settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout)
@@ -121,17 +134,21 @@ def _scan(args: argparse.Namespace) -> int:
     try:
         run = store.start_run(text, _now())
         ctx = CollectorContext(ScopeGuard(targets_file.targets), settings, _now)
-        try:
-            run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
-                     progress=_print_progress)
-            count, gaps = _write_cbom(store.observations(run.run_id), run, store.run_state(run.run_id),
-                                      args.output)
-        except KeyboardInterrupt:
-            # What was collected is kept and the CBOM names what is missing. A second Ctrl-C is not caught.
-            code = EXIT_INTERRUPTED
-            state = store.run_state(run.run_id)
-            print(f"scan interrupted: {_targets_done(state)}", file=sys.stderr, flush=True)
-            count, gaps = _write_cbom(store.observations(run.run_id), run, state, args.output)
+        with _sigterm_interrupts():
+            try:
+                # If this scan is killed, the CBOM of a previous one must not pass for its result.
+                remove_output(args.output)
+                run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
+                         progress=_print_progress)
+                count, gaps = _write_cbom(store.observations(run.run_id), run, store.run_state(run.run_id),
+                                          args.output)
+            except KeyboardInterrupt as stop:
+                # What was collected is kept and the CBOM names what is missing. A second signal is not caught.
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                code = EXIT_TERMINATED if isinstance(stop, _Terminated) else EXIT_INTERRUPTED
+                state = store.run_state(run.run_id)
+                print(f"scan interrupted: {_targets_done(state)}", file=sys.stderr, flush=True)
+                count, gaps = _write_cbom(store.observations(run.run_id), run, state, args.output)
     finally:
         store.close()
     print(f"{count} observations ({gaps}) -> {args.output}")
@@ -144,7 +161,7 @@ def _print_progress(index: int, total: int, target, undetermined: int, partial: 
 
 
 def _export(args: argparse.Namespace) -> int:
-    if (message := _path_error("output", args.output)):
+    if (message := output_error(args.output, args.db)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
     if not args.db.is_file():
@@ -210,4 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return args.func(args)
     except sqlite3.Error as err:
         print(f"error: database {args.db}: {err}", file=sys.stderr)
+        return EXIT_USAGE
+    except OutputError as err:
+        print(f"error: {err}", file=sys.stderr)
         return EXIT_USAGE

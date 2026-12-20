@@ -368,3 +368,73 @@ def test_export_during_a_scan_is_one_snapshot_and_frees_the_database_before_writ
     assert run_status(out) == ["incomplete"]
     assert [c["name"] for c in json.loads(out.read_text())["components"]] == [uri]
     assert ended == [False, True]  # a running scan is held up by the reading only, not by the export
+
+
+def collecting(monkeypatch, collect):
+    class Collector:
+        name, kinds = "fake", {"tls": True}
+    Collector.collect = lambda self, target, ctx: collect(target) or []
+    monkeypatch.setattr("cbom.cli.build_collectors", lambda settings, scope=(): [Collector()])
+
+
+def test_previous_output_is_removed_before_the_first_collection(tmp_path, monkeypatch):
+    out, seen = tmp_path / "cbom.json", []
+    out.write_text("previous")
+    collecting(monkeypatch, lambda target: seen.append(out.exists()))
+    assert scan(tmp_path, THREE) == 0
+    assert seen == [False] * 3 and run_status(out) == ["complete"]
+
+
+def test_refused_scan_keeps_the_previous_output(tmp_path, capsys):
+    out = tmp_path / "cbom.json"
+    out.write_text("previous")
+    assert scan(tmp_path, "scope localhost\ntls example.org:443\n") == 2
+    (tmp_path / "m.sqlite").write_bytes(b"not a database, " * 100)
+    assert scan(tmp_path, THREE) == 1
+    assert out.read_text() == "previous"
+
+
+@pytest.mark.parametrize("args", [
+    ["scan", "targets.txt", "--db", "m.sqlite", "--output", "targets.txt"],
+    ["scan", "targets.txt", "--db", "m.sqlite", "--output", "./m.sqlite"],
+    ["export", "--db", "m.sqlite", "--output", "m.sqlite"]])
+def test_output_never_overwrites_an_input(tmp_path, monkeypatch, no_scan, capsys, args):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "targets.txt").write_text(THREE)
+    ObservationStore(tmp_path / "m.sqlite").close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert main(args) == 2
+    assert one_error_line(capsys).endswith(" is also an input of the command")
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_output_that_cannot_be_written_is_one_error_line(tmp_path, monkeypatch, capsys):
+    make_old_database(tmp_path / "m.sqlite")
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("cbom.output.os.replace", full)
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "c.json")]) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"error: cannot write {tmp_path / 'c.json'}: [Errno 28] No space left on device")
+
+
+def test_sigterm_behaves_like_ctrl_c_and_exits_143(tmp_path, monkeypatch, capsys):
+    import os
+    import signal
+    before = signal.getsignal(signal.SIGTERM)
+
+    def terminate(target):
+        if target.port == 2:
+            os.kill(os.getpid(), signal.SIGTERM)
+    collecting(monkeypatch, terminate)
+    # The handler only replaces the default action while a scan runs.
+    signal.signal(signal.SIGTERM, lambda *args: pytest.fail("SIGTERM was not handled by the scan"))
+    try:
+        mine = signal.getsignal(signal.SIGTERM)
+        assert scan(tmp_path, THREE) == 143
+        assert signal.getsignal(signal.SIGTERM) is mine
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert capsys.readouterr().err.splitlines()[-1] == "scan interrupted: 1/3 targets completed"
+    assert run_status(tmp_path / "cbom.json") == ["incomplete"]
