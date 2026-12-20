@@ -4,7 +4,7 @@ Inventaire cryptographique « boîte noire » d'un périmètre (domaines, servic
 
 ## Ce que fait l'outil
 
-- Couche 1 : certificats et clés publiques, versions TLS, suites de chiffrement, groupes d'échange de clés, services SMTP/IMAP (STARTTLS), politique mail (SPF, DMARC).
+- Couche 1 : certificats et clés publiques (toutes les chaînes servies, par exemple RSA et ECDSA), versions TLS, suites de chiffrement, groupes d'échange de clés, services SMTP/IMAP (STARTTLS), politique mail (SPF, DMARC).
 - Couche 1.1 : groupes d'échange post-quantiques (ML-KEM hybride ou pur), DNSSEC, clés DKIM, DANE (TLSA), MTA-STS et TLS-RPT.
 - Chaque information porte sa provenance. Ce qui n'a pas pu être déterminé est écrit explicitement « undetermined », jamais présenté comme une absence.
 
@@ -107,6 +107,8 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |
 | `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
 | `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
+
+Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui n'accepte que TLS 1.3 ne montre que son certificat par défaut, et rien dans le CBOM ne signale l'autre.
 
 Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Un certificat porte le nom de son CN, à défaut son premier SAN, à défaut `certificate 1a2b3c4d` (début de l'empreinte). Les clés publiques suivent la même règle : `EC-384 (CN)`, `EC-384 (SAN)` ou `EC-384 (key 1a2b3c4d)`.
 

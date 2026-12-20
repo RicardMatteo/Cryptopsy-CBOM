@@ -116,12 +116,19 @@ def group_observations(attempt, target: Target, observed_at: datetime) -> list[O
     return observations
 
 
-def certificate_observations(chain: Sequence[Certificate], target: Target,
+def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Target,
                              observed_at: datetime) -> list[Observation]:
-    """One observation per certificate; an unreadable one is a gap of its own and hides nothing else."""
+    """One observation per distinct certificate of the endpoint, which may serve several chains (RSA and
+    ECDSA); an unreadable one is a gap of its own and hides nothing else."""
+    positions: dict[Certificate, str] = {}
+    for chain in chains:
+        for index, cert in enumerate(chain):
+            if index == 0:
+                positions[cert] = "leaf"
+            else:
+                positions.setdefault(cert, "intermediate")
     observations = []
-    for index, cert in enumerate(chain):
-        position = "leaf" if index == 0 else "intermediate"
+    for cert, position in positions.items():
         try:
             observations.append(certificate_observation(
                 cert, target=target.uri, source=SOURCE, position=position, observed_at=observed_at))
@@ -150,9 +157,9 @@ def observations_from_result(result: ServerScanResult, target: Target,
         observations.append(undetermined(
             AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE,
             f"scan command error: {_command_error(info)}", observed_at))
-    elif info.status is ScanCommandAttemptStatusEnum.COMPLETED and info.result.certificate_deployments:
-        chain = info.result.certificate_deployments[0].received_certificate_chain
-        observations.extend(certificate_observations(chain, target, observed_at))
+    elif info.status is ScanCommandAttemptStatusEnum.COMPLETED:
+        chains = [d.received_certificate_chain for d in info.result.certificate_deployments]
+        observations.extend(certificate_observations(chains, target, observed_at))
 
     starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
     for command, version in VERSION_COMMANDS.items():

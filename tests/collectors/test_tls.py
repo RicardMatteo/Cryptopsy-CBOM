@@ -140,7 +140,7 @@ def test_unreadable_certificates_are_separate_gaps_and_keep_the_rest(monkeypatch
             raise error
         return real(cert, **kwargs)
     monkeypatch.setattr("cbom.collectors.tls.certificate_observation", observe)
-    first, gap1, gap2 = certificate_observations([leaf, bad1, bad2], TARGET, T0)
+    first, gap1, gap2 = certificate_observations([[leaf, bad1, bad2]], TARGET, T0)
     assert first.determined and first.attributes["subject"] == "CN=leaf.example.com"
     assert gap1.key != gap2.key
     for gap in (gap1, gap2):
@@ -148,7 +148,7 @@ def test_unreadable_certificates_are_separate_gaps_and_keep_the_rest(monkeypatch
         assert gap.key.startswith("cert:unknown:www.example.com:443:")
         assert gap.attributes["reason"] == f"unreadable intermediate certificate: {error}"
     # The same certificate keeps its key wherever it stands in the chain.
-    assert [o.key for o in certificate_observations([bad2, bad1], TARGET, T0)] == [gap2.key, gap1.key]
+    assert [o.key for o in certificate_observations([[bad2, bad1]], TARGET, T0)] == [gap2.key, gap1.key]
 
 
 def test_served_certificate_with_a_broken_extension_keeps_the_endpoint(tmp_path):
@@ -279,3 +279,41 @@ def test_unknown_connectivity_error_keeps_its_text_without_the_module_path():
 
 def test_connectivity_error_without_a_trace_has_no_detail():
     assert connectivity_gap(None, TARGET, T0).attributes == {"reason": "connectivity error: no TLS connectivity"}
+
+
+# Not "tls13": the scanner looks for a second certificate with TLS 1.2 handshakes only (see README).
+@pytest.mark.parametrize("mode", ["tls", "tls12+13"])
+def test_server_with_an_rsa_and_an_ecdsa_certificate_reports_both(leaf, tmp_path, mode):
+    ecdsa = write_pem(tmp_path, *make_cert("localhost", sans=["localhost"], key="ec-p256"))
+    with serve(*leaf, mode=mode, ecdsa=ecdsa) as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    certs = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
+    assert sorted((o.attributes["public_key"]["algorithm"], o.attributes["position"]) for o in certs) == [
+        ("EC", "leaf"), ("RSA", "leaf")]
+
+
+def test_chains_of_one_endpoint_share_their_common_certificates():
+    rsa, ec, shared, cross = (make_cert(cn, key="ec-p256")[0] for cn in ("rsa", "ec", "shared", "cross"))
+    obs = certificate_observations([[rsa, shared, shared], [ec, shared, cross]], TARGET, T0)
+    assert [(o.attributes["common_name"], o.attributes["position"]) for o in obs] == [
+        ("rsa", "leaf"), ("shared", "intermediate"), ("ec", "leaf"), ("cross", "intermediate")]
+    # A certificate served as a leaf in one deployment is a leaf, whatever the order.
+    for chains in ([[rsa, ec], [ec]], [[ec], [rsa, ec]]):
+        positions = {o.attributes["common_name"]: o.attributes["position"]
+                     for o in certificate_observations(chains, TARGET, T0)}
+        assert positions == {"rsa": "leaf", "ec": "leaf"}
+
+
+def test_unreadable_certificate_of_one_deployment_keeps_the_other(monkeypatch):
+    good, bad, shared = (make_cert(cn, key="ec-p256")[0] for cn in ("good", "bad", "shared"))
+    real = certificate_observation
+
+    def observe(cert, **kwargs):
+        if cert == bad:
+            raise ValueError("error parsing asn1 value")
+        return real(cert, **kwargs)
+    monkeypatch.setattr("cbom.collectors.tls.certificate_observation", observe)
+    gap, *rest = certificate_observations([[bad, shared], [good, shared]], TARGET, T0)
+    assert gap.determined is False and gap.attributes["reason"].startswith("unreadable leaf certificate: ")
+    assert [o.attributes["common_name"] for o in rest] == ["shared", "good"] and all(o.determined for o in rest)

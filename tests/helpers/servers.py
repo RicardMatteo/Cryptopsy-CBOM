@@ -52,7 +52,8 @@ def _silent(sock: socket.socket) -> bool:
 
 
 PREAMBLES: dict[str, Callable[[socket.socket], bool]] = {
-    "tls": lambda sock: True, "tls13": lambda sock: True, "smtp": _smtp, "imap": _imap,
+    "tls": lambda sock: True, "tls13": lambda sock: True, "tls12+13": lambda sock: True,
+    "smtp": _smtp, "imap": _imap,
     "smtp-plain": _smtp_plain, "silent": _silent}
 
 
@@ -70,12 +71,15 @@ def free_port() -> int:
 
 
 @contextmanager
-def serve(cert_pem: Path, key_pem: Path, mode: str = "tls"):
+def serve(cert_pem: Path, key_pem: Path, mode: str = "tls", ecdsa: tuple[Path, Path] | None = None):
+    """TLS server for an RSA certificate, and for an ECDSA one as well when `ecdsa` is given."""
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.minimum_version = tls.maximum_version = (
-        ssl.TLSVersion.TLSv1_3 if mode == "tls13" else ssl.TLSVersion.TLSv1_2)
-    tls.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")
+    tls.minimum_version = ssl.TLSVersion.TLSv1_3 if mode == "tls13" else ssl.TLSVersion.TLSv1_2
+    tls.maximum_version = ssl.TLSVersion.TLSv1_3 if mode in ("tls13", "tls12+13") else ssl.TLSVersion.TLSv1_2
+    tls.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256" + (":ECDHE-ECDSA-AES128-GCM-SHA256" if ecdsa else ""))
     tls.load_cert_chain(cert_pem, key_pem)
+    if ecdsa:
+        tls.load_cert_chain(*ecdsa)
     preamble = PREAMBLES[mode]
     lock = threading.Lock()
     state = LocalServer(port=0)
