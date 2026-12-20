@@ -175,6 +175,18 @@ def test_partial_gap_is_exported_on_the_component_that_has_it():
     assert p["cbom:partial_gap"] == ["dnssec:ds_status: DNS error: timed out"]
 
 
+def test_merged_component_keeps_the_partial_gaps_of_every_observation():
+    def zone(hour, *gaps):
+        return make_observation(
+            kind=AssetKind.DNSSEC_ZONE, key="dnssec:example.com", target="dns://example.com", source="dns.dnssec",
+            observed_at=T0.replace(hour=hour),
+            attributes={"domain": "example.com", "present": True, "ds_records": [], "gaps": list(gaps)})
+    group = [zone(9, "x: first", "x: both"), zone(10, "x: both", "x: second"), zone(11)]  # the last one is primary
+    for order in (group, group[::-1]):
+        p = props(component(export_doc(order), "dnssec:example.com"))
+        assert p["cbom:partial_gap"] == ["x: both", "x: first", "x: second"]
+
+
 def test_observation_without_gaps_attribute_has_no_partial_gap_property():  # older databases
     obs = make_observation(
         kind=AssetKind.DNSSEC_ZONE, key="dnssec:example.com", target="dns://example.com", source="dns.dnssec",
