@@ -14,6 +14,7 @@ from helpers.sysresolver import SystemResolver
 POLICY = ("version: STSv1\r\nmode: enforce\r\nmx: mail.protonmail.ch\r\n"
           "mx: mailsec.protonmail.ch\r\nmax_age: 604800\r\n")
 HOST = "mta-sts.example.com"
+_create_default_context = ssl.create_default_context  # the fixture patches it
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +28,7 @@ def policy_host(monkeypatch, pki):
     def start(answer, table=None):
         send = answer if callable(answer) else lambda sock: sock.sendall(answer)
         server = serve_https(*pki, send)
-        context = ssl.create_default_context(cafile=pki[0])
+        context = _create_default_context(cafile=pki[0])
         monkeypatch.setattr(mtasts.ssl, "create_default_context", lambda: context)
         resolver = SystemResolver(monkeypatch, {HOST + ".": ["127.0.0.1"]} if table is None else table)
         return _Patched(server, monkeypatch, resolver)
@@ -248,3 +249,18 @@ def test_fetch_starts_no_thread(policy_host, monkeypatch):
         monkeypatch.setattr(threading.Thread, "start", lambda self: (started.append(self.name), start(self)))
         fetch_mta_sts_policy("example.com", 5.0)
     assert [n for n in started if "process_request_thread" not in n] == []  # the test server's own
+
+
+@pytest.mark.parametrize("max_age", ["", "max_age:\n", "max_age: -1\n", "max_age: 1_000\n", "max_age: 12345678901\n"])
+def test_policy_without_a_valid_max_age_is_rejected(max_age):          # mandatory, RFC 8461 section 3.2
+    with pytest.raises(ValueError, match="missing or invalid max_age"):
+        parse_mta_sts_policy("version: STSv1\nmode: enforce\nmx: a.example.com\n" + max_age)
+
+
+def test_unframed_body_cut_before_max_age_is_no_policy(policy_host):
+    whole, cut = POLICY.encode(), POLICY.encode()[:POLICY.index("mx: mailsec")]
+    with policy_host(response(whole, length=None)):
+        assert parse_mta_sts_policy(fetch_mta_sts_policy("example.com", 5.0)).max_age == 604800
+    with policy_host(response(cut, length=None)):
+        with pytest.raises(ValueError, match="missing or invalid max_age"):
+            parse_mta_sts_policy(fetch_mta_sts_policy("example.com", 5.0))

@@ -71,6 +71,13 @@ def test_invalid_policy_leaves_mode_undetermined():
     assert attrs["sts_policy"] is None and attrs["sts_policy_reason"].startswith("invalid policy: ")
 
 
+def test_policy_without_max_age_leaves_mode_undetermined():            # possibly a truncated answer
+    obs, _ = collect(RECORDS, fetch=lambda domain: "version: STSv1\nmode: enforce\nmx: mx.example.com\n")
+    sts = obs["mta-sts:example.com"]
+    assert sts.attributes["sts_policy"] is None
+    assert sts.partial_gaps == ("mtasts:mode: invalid policy: missing or invalid max_age",)
+
+
 def test_dns_error_is_undetermined():
     obs, calls = collect({("_mta-sts.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out")})
     assert calls == []

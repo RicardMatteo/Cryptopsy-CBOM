@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import re
 import socket
 import ssl
 import time
@@ -16,13 +17,14 @@ _PATH = "/.well-known/mta-sts.txt"
 MAX_POLICY_BYTES = 65536
 DEADLINE_FACTOR = 3
 _MODES = {"enforce", "testing", "none"}
+_MAX_AGE = re.compile(r"[0-9]{1,10}")  # RFC 8461 section 3.2
 
 
 @dataclass(frozen=True)
 class MtaStsPolicy:
     mode: str
     mx: tuple[str, ...]
-    max_age: int | None
+    max_age: int
 
 
 class PolicyFetchError(Exception):
@@ -109,14 +111,13 @@ def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
         elif key == "mx":
             mx.append(value)
         elif key == "max_age":
-            try:
-                max_age = int(value)
-            except ValueError:
-                max_age = None
+            max_age = int(value) if _MAX_AGE.fullmatch(value) else None
     if version != "STSv1":
         raise ValueError(f"unsupported MTA-STS version: {version!r}")
     if mode not in _MODES:
         raise ValueError(f"invalid MTA-STS mode: {mode!r}")
+    if max_age is None:  # mandatory; also the sign of an answer cut by a connection close
+        raise ValueError("missing or invalid max_age")
     return MtaStsPolicy(mode=mode, mx=tuple(mx), max_age=max_age)
 
 
