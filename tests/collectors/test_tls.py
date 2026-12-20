@@ -77,7 +77,7 @@ def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
     assert obs[0].kind is AssetKind.SERVICE and obs[0].determined is False
     assert obs[0].key == f"service:{target.uri}"
     assert obs[0].attributes["reason"] == "connectivity error: " + {
-        "closed": "connection refused", "silent": "STARTTLS negotiation failed",
+        "closed": "connection refused or reset by the server", "silent": "STARTTLS negotiation failed",
         "smtp-plain": "STARTTLS rejected by the server"}[mode]
     assert obs[0].attributes["detail"].startswith("sslyze.errors.") and f"localhost:{target.port}" in obs[0].attributes["detail"]
 
@@ -255,7 +255,7 @@ PROBING_FAILED = "TLS probing failed: could not find a TLS version and cipher su
     (errors.ServerTlsConfigurationNotSupported, "WARNING: Server only supports SSL 2.0 and is therefore affected",
      "the server only supports SSL 2.0"),
     (errors.ConnectionToServerTimedOut, "x", "connection timed out"),
-    (errors.ServerRejectedConnection, "x", "connection refused"),
+    (errors.ServerRejectedConnection, "x", "connection refused or reset by the server"),
     (errors.ServerRejectedOpportunisticTlsNegotiation, "SMTP STARTTLS rejected: no", "STARTTLS rejected by the server"),
     (errors.ServerRejectedOpportunisticTlsNegotiation, "Unexpected error while performing the SMTP EHLO handshake: x",
      "STARTTLS negotiation failed"),

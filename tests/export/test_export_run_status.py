@@ -43,7 +43,7 @@ def test_unprocessed_targets_are_explicit_undetermined_components():
         assert gap["type"] == "application" and gap["name"] == target and "cryptoProperties" not in gap
         assert props(gap) == {
             "cbom:asset": ["not-scanned"], "cbom:status": ["undetermined"],
-            "cbom:undetermined_reason": ["scan interrupted before this target was completed"]}
+            "cbom:undetermined_reason": ["scan not finished: this target was not completed"]}
     component(doc, f"protocol:{B}:TLSv1.2")
 
 

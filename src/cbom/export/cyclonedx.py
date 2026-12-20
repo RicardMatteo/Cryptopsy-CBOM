@@ -340,7 +340,7 @@ def _not_scanned(target: str) -> Component:
     comp = Component(type=ComponentType.APPLICATION, name=target, bom_ref=f"not-scanned:{target}")
     comp.properties.add(_prop("asset", "not-scanned"))
     comp.properties.add(_prop("status", "undetermined"))
-    comp.properties.add(_prop("undetermined_reason", "scan interrupted before this target was completed"))
+    comp.properties.add(_prop("undetermined_reason", "scan not finished: this target was not completed"))
     return comp
 
 

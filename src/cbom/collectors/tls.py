@@ -62,7 +62,7 @@ def _qualified(cls: type[Exception]) -> str:
 CONNECTIVITY_REASONS: dict[str, str] = {_qualified(cls): reason for cls, reason in {
     ServerTlsConfigurationNotSupported: "no TLS version or cipher suite accepted by the server",
     ConnectionToServerTimedOut: "connection timed out",
-    ServerRejectedConnection: "connection refused",
+    ServerRejectedConnection: "connection refused or reset by the server",
     ServerRejectedOpportunisticTlsNegotiation: "STARTTLS rejected by the server",
     TlsHandshakeTimedOut: "TLS handshake timed out",
     ServerRejectedTlsHandshake: "TLS handshake rejected by the server",
