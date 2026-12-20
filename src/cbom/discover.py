@@ -79,13 +79,12 @@ def _service_candidates(resolver, domain, scope, rdtype, query_name, kind, defau
     if answer.status is not DnsStatus.OK:
         return
     for record in answer.records:
-        host_text, sep, port_text = record.rpartition(":")
-        if sep:
+        host_text, port = record, default_port
+        if rdtype == "SRV":  # the only record type that carries a port
+            host_text, _, port_text = record.rpartition(":")
             if not (port_text.isascii() and port_text.isdigit() and 1 <= int(port_text) <= 65535):
                 continue
             port = int(port_text)
-        else:
-            host_text, port = record, default_port
         host = normalize_host(host_text)
         if not host:  # null MX / SRV target "."
             continue

@@ -218,3 +218,17 @@ def test_probe_partial_error_warns_and_does_not_mark():
 def test_candidate_partial_error_not_marked():
     table = dict(WILD_TABLE) | {("www.example.com", "AAAA"): _err()}
     assert by_host(wild(table), "www.example.com", "tls").origin == "crt.sh"
+
+
+def test_mx_with_a_colon_is_an_invalid_host_not_a_port():
+    resolver = FakeResolver({("example.com", "MX"): ok("mx1.example.com:2525", "a:b.example.com", "mx2.example.com"),
+                             ("_imap._tcp.example.com", "SRV"): ok("imap.example.com:1143")})
+    result = discover(["example.com"], resolver=resolver, ct_lookup=CT, include_subdomains=False)
+    smtp = {c.host: (c.port, c.proposed, c.reason) for c in result.candidates if c.kind == "smtp"}
+    assert smtp == {"mx1.example.com:2525": (25, False, "invalid host name"),
+                    "a:b.example.com": (25, False, "invalid host name"), "mx2.example.com": (25, True, None)}
+    text = render_targets_file(result, T0)
+    assert "# smtp mx1.example.com:2525:25  # invalid host name (MX example.com)" in text
+    targets = parse_targets_file(text, kinds=KINDS).targets
+    assert Target("imap", "imap.example.com", 1143) in targets
+    assert [t for t in targets if t.kind == "smtp"] == [Target("smtp", "mx2.example.com", 25)]
