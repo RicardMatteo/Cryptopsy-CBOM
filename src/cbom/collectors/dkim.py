@@ -81,19 +81,19 @@ class DkimCollector:
         self._resolver = resolver
         self._probe_label = probe_label
 
-    def _wildcard_record(self, domain: str) -> tuple[str | None, str | None]:
-        """(record served for a random selector, i.e. a `*._domainkey` wildcard, lookup error)."""
+    def _wildcard_records(self, domain: str) -> tuple[frozenset[str], str | None]:
+        """(DKIM records served for a random selector, i.e. a `*._domainkey` wildcard, lookup error)."""
         answer = self._resolver.query(f"{self._probe_label()}._domainkey.{domain}", "TXT")
         if answer.status is DnsStatus.ERROR:
-            return None, answer.error or "unknown error"
-        return next((txt for txt in answer.records if parse_dkim_record(txt) is not None), None), None
+            return frozenset(), answer.error or "unknown error"
+        return frozenset(txt for txt in answer.records if parse_dkim_record(txt) is not None), None
 
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
         domain = normalize_host(target.host)
         mx = self._resolver.query(domain, "MX")
         selectors = selectors_for(list(mx.records) if mx.status is DnsStatus.OK else [])
-        wildcard, wildcard_error = self._wildcard_record(domain)
+        wildcard, wildcard_error = self._wildcard_records(domain)
         out: list[Observation] = []
         errored: list[str] = []
         wildcarded = False
@@ -107,7 +107,7 @@ class DkimCollector:
             for txt in answer.records:
                 tags = parse_dkim_record(txt)
                 if tags is not None:
-                    if txt == wildcard:
+                    if txt in wildcard:
                         wildcarded = True
                         continue
                     out.append(self._key(target, ctx, domain, selector, txt, tags,

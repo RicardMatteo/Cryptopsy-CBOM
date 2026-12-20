@@ -180,3 +180,11 @@ def test_extra_records_after_the_wildcard_one_are_still_examined():
     table[("mail._domainkey.example.com", "TXT")] = ok(wild, own)
     found = collect(table)
     assert found["dkim:example.com:mail"].attributes["record"] == own
+
+
+def test_every_record_of_the_wildcard_is_skipped():
+    first, second = f"v=DKIM1; k=rsa; p={RSA_P}", f"v=DKIM1; k=ed25519; p={ED_P}"
+    table = {(f"{s}._domainkey.example.com", "TXT"): ok(second, first) for s in GENERIC_SELECTORS}
+    table[(f"{PROBE}._domainkey.example.com", "TXT")] = ok(first, "unrelated", second)
+    (gap,) = collect(table).values()
+    assert gap.attributes["reason"] == "wildcard DKIM record: selectors cannot be confirmed"
