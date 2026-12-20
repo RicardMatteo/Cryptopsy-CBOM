@@ -78,6 +78,9 @@ def _read_bounded(resp, budget: float, clock: Callable[[], float], started: floa
     while len(body) <= MAX_POLICY_BYTES:
         chunk = resp.read1(min(_CHUNK, MAX_POLICY_BYTES + 1 - len(body)))
         if not chunk:
+            missing = getattr(resp, "length", None)     # what Content-Length still announced
+            if missing:
+                raise PolicyFetchError(f"truncated policy: {missing} bytes missing")
             break
         body += chunk
         if clock() - started > budget:

@@ -99,7 +99,7 @@ def test_invalid_domain_is_rejected_without_opening(monkeypatch, domain):
     assert opener.calls == []
 
 
-def _drip_server(body: bytes, *, chunked: bool = False, delay: float = 0.05):
+def _drip_server(body: bytes, *, chunked: bool = False, delay: float = 0.05, missing: int = 0):
     import http.server
     import threading
     import time
@@ -112,7 +112,8 @@ def _drip_server(body: bytes, *, chunked: bool = False, delay: float = 0.05):
             if chunked:
                 self.send_header("Transfer-Encoding", "chunked")
             else:
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(body) + missing))
+                self.close_connection = bool(missing)
             self.end_headers()
             try:
                 for byte in body:
@@ -156,6 +157,18 @@ def test_bounded_read_returns_whole_body_from_a_real_server(chunked):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as resp:
             assert mtasts._read_bounded(resp, 10, time.monotonic) == body
+    finally:
+        server.shutdown()
+
+
+def test_truncated_body_is_rejected():
+    import time
+    import urllib.request
+    server = _drip_server(POLICY.encode(), delay=0.0, missing=20)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as resp:
+            with pytest.raises(PolicyFetchError, match="truncated policy: 20 bytes missing"):
+                mtasts._read_bounded(resp, 10, time.monotonic)
     finally:
         server.shutdown()
 
