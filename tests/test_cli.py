@@ -277,3 +277,56 @@ def test_partial_gaps_show_in_the_progress_line_and_the_summary(tmp_path, capsys
     assert " (1 undetermined, 1 partial) -> " in captured.out
     assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
     assert " (1 undetermined, 1 partial) -> " in capsys.readouterr().out
+
+
+def one_error_line(capsys):
+    captured = capsys.readouterr()
+    (line,) = captured.err.splitlines()
+    assert captured.out == ""
+    return line
+
+
+@pytest.fixture
+def no_scan(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("scan started")
+    monkeypatch.setattr("cbom.cli.run_scan", forbidden)
+
+
+def test_targets_file_that_is_not_utf8_is_one_error_line(tmp_path, no_scan, capsys):
+    targets = tmp_path / "targets.txt"
+    targets.write_bytes("scope localhost  # périmètre\n".encode("latin-1"))
+    assert main(["scan", str(targets), "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "c.json")]) == 2
+    assert one_error_line(capsys) == f"error: {targets} is not a UTF-8 text file"
+    assert not (tmp_path / "m.sqlite").exists()
+
+
+def test_missing_database_directory_is_one_error_line(tmp_path, no_scan, capsys):
+    targets = tmp_path / "targets.txt"
+    targets.write_text("scope localhost\ntls localhost:1\n")
+    db = tmp_path / "nope" / "m.sqlite"
+    assert main(["scan", str(targets), "--db", str(db), "--output", str(tmp_path / "c.json")]) == 2
+    assert one_error_line(capsys) == f"error: database directory {db.parent} does not exist or is not a directory"
+
+
+@pytest.mark.parametrize("command", ["scan", "export"])
+def test_corrupt_database_is_one_error_line_and_is_left_untouched(tmp_path, no_scan, capsys, command):
+    db, targets, out = tmp_path / "m.sqlite", tmp_path / "targets.txt", tmp_path / "c.json"
+    db.write_bytes(b"not a database, " * 100)
+    targets.write_text("scope localhost\ntls localhost:1\n")
+    args = ["scan", str(targets)] if command == "scan" else ["export"]
+    assert main([*args, "--db", str(db), "--output", str(out)]) == 1
+    assert one_error_line(capsys) == f"error: database {db}: file is not a database"
+    assert db.read_bytes() == b"not a database, " * 100 and not out.exists()
+
+
+@pytest.mark.parametrize("command", ["discover", "scan", "export"])
+def test_output_that_is_a_directory_is_refused_before_any_work(tmp_path, no_scan, capsys, command):
+    db, targets, out = tmp_path / "m.sqlite", tmp_path / "targets.txt", tmp_path / "out"
+    out.mkdir()
+    targets.write_text("scope localhost\ntls localhost:1\n")
+    args = {"discover": ["discover", "example.com", "--force"],
+            "scan": ["scan", str(targets), "--db", str(db)], "export": ["export", "--db", str(db)]}[command]
+    assert main([*args, "--output", str(out)]) == 2
+    assert one_error_line(capsys) == f"error: output {out} is a directory"
+    assert not db.exists()

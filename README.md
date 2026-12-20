@@ -89,7 +89,7 @@ cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 
 L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
-Codes retour : 0 succès, 1 erreur d'usage (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible), 2 entrée invalide (domaine invalide, fichier de cibles incorrect ou sans cible, dossier de sortie inexistant), 130 scan interrompu par Ctrl-C (CBOM incomplet écrit).
+Codes retour : 0 succès, 1 erreur d'usage (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue), 2 entrée invalide (domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie ou de base inexistant, sortie qui est un dossier), 130 scan interrompu par Ctrl-C (CBOM incomplet écrit).
 
 ## Lire le CBOM
 

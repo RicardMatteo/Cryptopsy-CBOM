@@ -1,5 +1,6 @@
 """Command line: discover candidate targets, scan the approved ones, export the CBOM."""
 import argparse
+import sqlite3
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -61,10 +62,11 @@ def _targets_done(store: ObservationStore, run: RunInfo) -> str:
     return f"{state.planned - len(state.missing)}/{state.planned} targets completed"
 
 
-def _output_dir_error(output: Path) -> str | None:
-    parent = output.parent
-    if not parent.is_dir():
-        return f"error: output directory {parent} does not exist or is not a directory"
+def _path_error(name: str, path: Path) -> str | None:
+    if not path.parent.is_dir():
+        return f"error: {name} directory {path.parent} does not exist or is not a directory"
+    if path.is_dir():
+        return f"error: {name} {path} is a directory"
     return None
 
 
@@ -73,7 +75,7 @@ def _discover(args: argparse.Namespace) -> int:
         if not is_valid_host(normalize_host(domain)):
             print(f"error: invalid domain '{domain}'", file=sys.stderr)
             return EXIT_INPUT
-    if (message := _output_dir_error(args.output)):
+    if (message := _path_error("output", args.output)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
     if args.output.exists() and not args.force:
@@ -94,7 +96,7 @@ def _discover(args: argparse.Namespace) -> int:
 
 
 def _scan(args: argparse.Namespace) -> int:
-    if (message := _output_dir_error(args.output)):
+    if (message := _path_error("output", args.output) or _path_error("database", args.db)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
     settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout)
@@ -103,6 +105,9 @@ def _scan(args: argparse.Namespace) -> int:
     except OSError as err:
         print(f"error: cannot read {args.targets}: {err}", file=sys.stderr)
         return EXIT_USAGE
+    except UnicodeDecodeError:
+        print(f"error: {args.targets} is not a UTF-8 text file", file=sys.stderr)
+        return EXIT_INPUT
     try:
         targets_file = parse_targets_file(text, kinds=kinds_of(build_collectors(settings)))
     except TargetsFileError as err:
@@ -138,7 +143,7 @@ def _print_progress(index: int, total: int, target, undetermined: int, partial: 
 
 
 def _export(args: argparse.Namespace) -> int:
-    if (message := _output_dir_error(args.output)):
+    if (message := _path_error("output", args.output)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
     if not args.db.is_file():
@@ -200,4 +205,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "scan" and (args.interval < 0 or args.timeout <= 0):
         parser.error("--interval must be >= 0 and --timeout > 0")
-    return args.func(args)
+    try:
+        return args.func(args)
+    except sqlite3.Error as err:
+        print(f"error: database {args.db}: {err}", file=sys.stderr)
+        return EXIT_USAGE
