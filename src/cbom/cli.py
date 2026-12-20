@@ -132,7 +132,7 @@ def _scan(args: argparse.Namespace) -> int:
     store = ObservationStore(args.db)
     code = 0
     try:
-        run = store.start_run(text, _now())
+        run = store.start_run(text, _now(), [target.uri for target in targets_file.targets])
         ctx = CollectorContext(ScopeGuard(targets_file.targets), settings, _now)
         with _sigterm_interrupts():
             try:

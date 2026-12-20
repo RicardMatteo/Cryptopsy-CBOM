@@ -21,7 +21,8 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
              progress: Callable[[int, int, Target, int, int], None] | None = None) -> ScanSummary:
     for target in targets:
         ctx.guard.check(target)
-    store.plan_targets(run_id, [target.uri for target in targets])
+    if store.run_state(run_id).missing != tuple(target.uri for target in targets):
+        raise ValueError(f"run {run_id} was not planned for these targets")
     total = failed = partial = 0
     for index, target in enumerate(targets, 1):
         pacer.wait()

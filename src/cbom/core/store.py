@@ -97,7 +97,12 @@ class ObservationStore:
 
     def __init__(self, path: Path) -> None:
         self._con = sqlite3.connect(path)
-        self._con.executescript(_SCHEMA + _TRIGGERS)
+        try:
+            # One transaction: an older database is upgraded whole or left as it was.
+            self._con.executescript(f"BEGIN IMMEDIATE;{_SCHEMA}{_TRIGGERS}COMMIT;")
+        except BaseException:
+            self._con.close()
+            raise
 
     @classmethod
     def open_read_only(cls, path: Path) -> ObservationStore:
@@ -115,13 +120,16 @@ class ObservationStore:
         store._con.execute("BEGIN")
         return store
 
-    def start_run(self, targets_text: str, started_at: datetime) -> RunInfo:
+    def start_run(self, targets_text: str, started_at: datetime, targets: Sequence[str] = ()) -> RunInfo:
+        """Record a run with every target it is meant to process: without them its state stays unknown."""
         run = RunInfo(uuid4().hex, started_at, targets_text)
         with self._con:
             self._con.execute(
                 "INSERT INTO runs (run_id, started_at, targets_text) VALUES (?, ?, ?)",
                 (run.run_id, started_at.isoformat(), targets_text),
             )
+            self._con.executemany("INSERT INTO run_targets (run_id, target) VALUES (?, ?)",
+                                  [(run.run_id, target) for target in targets])
         return run
 
     def append(self, run_id: str, observation: Observation) -> None:
@@ -137,12 +145,6 @@ class ObservationStore:
                  o.confidence.value, o.observed_at.isoformat(), int(o.determined), int(o.weak),
                  json.dumps(o.attributes, sort_keys=True)),
             )
-
-    def plan_targets(self, run_id: str, targets: Sequence[str]) -> None:
-        """Record, before any collection, every target the run is meant to process."""
-        with self._con:
-            self._con.executemany("INSERT INTO run_targets (run_id, target) VALUES (?, ?)",
-                                  [(run_id, target) for target in targets])
 
     def complete_target(self, run_id: str, target: str, finished_at: datetime) -> None:
         """Record that every collector is done with the target, gaps included."""
@@ -162,7 +164,7 @@ class ObservationStore:
                               (run_id, finished_at.isoformat()))
 
     def run_state(self, run_id: str) -> RunState:
-        if not self._has_table("run_targets"):
+        if not all(map(self._has_table, ("run_targets", "target_completions", "run_completions"))):
             return RunState(RunStatus.UNKNOWN)
         rows = self._con.execute(
             "SELECT t.target, c.target IS NOT NULL FROM run_targets t LEFT JOIN target_completions c"

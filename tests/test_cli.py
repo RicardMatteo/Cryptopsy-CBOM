@@ -337,8 +337,7 @@ def test_export_during_a_scan_is_one_snapshot_and_frees_the_database_before_writ
     import cbom.cli as cli
     db, out, uri = tmp_path / "m.sqlite", tmp_path / "e.json", "tls://localhost:1"
     store = ObservationStore(db)
-    run_id = store.start_run("t", T0).run_id
-    store.plan_targets(run_id, [uri])
+    run_id = store.start_run("t", T0, [uri]).run_id
     store.close()
 
     def scan_ends(timeout):

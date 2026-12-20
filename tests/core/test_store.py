@@ -53,8 +53,7 @@ A, B = "tls://a.example.com:443", "tls://b.example.com:443"
 
 def planned_store(tmp_path, *targets):
     store = ObservationStore(tmp_path / "m.sqlite")
-    run = store.start_run("t", started_at=T0)
-    store.plan_targets(run.run_id, targets)
+    run = store.start_run("t", T0, targets)
     return store, run.run_id
 
 
@@ -120,8 +119,7 @@ def test_old_database_accepts_new_runs(tmp_path):
     path = tmp_path / "old.sqlite"
     old_run = make_old_database(path)
     store = ObservationStore(path)
-    run_id = store.start_run("t", T0).run_id
-    store.plan_targets(run_id, [A])
+    run_id = store.start_run("t", T0, [A]).run_id
     store.complete_target(run_id, A, T0)
     store.finish_run(run_id, T0)
     assert store.run_state(run_id).status is RunStatus.COMPLETE
@@ -199,3 +197,37 @@ def test_rows_cannot_be_replaced(tmp_path, table, sql, upgraded):
         con.execute(sql)
     assert before and con.execute(f"SELECT rowid, * FROM {table}").fetchall() == before
     con.close()
+
+
+def test_run_and_its_targets_are_recorded_together_or_not_at_all(tmp_path):
+    store = ObservationStore(tmp_path / "m.sqlite")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.start_run("t", T0, [A, B, A])
+    assert store.runs() == []
+    store.close()
+
+
+def test_schema_is_created_whole_or_not_at_all(tmp_path, monkeypatch):
+    path = tmp_path / "m.sqlite"
+    monkeypatch.setattr("cbom.core.store._TRIGGERS", "CREATE TRIGGER broken;")
+    with pytest.raises(sqlite3.Error):
+        ObservationStore(path)
+    monkeypatch.undo()
+    con = sqlite3.connect(path, timeout=0)
+    assert con.execute("SELECT name FROM sqlite_master").fetchall() == []
+    con.execute("BEGIN IMMEDIATE")  # the failed opening left no lock behind
+    con.close()
+
+
+@pytest.mark.parametrize("dropped", ["run_targets", "target_completions", "run_completions"])
+def test_half_upgraded_database_is_unknown(tmp_path, dropped):
+    store, run_id = planned_store(tmp_path, A)
+    store.append(run_id, make_observation(key="k1"))
+    store.close()
+    con = sqlite3.connect(tmp_path / "m.sqlite")
+    con.execute(f"DROP TABLE {dropped}")
+    con.close()
+    reader = ObservationStore.open_read_only(tmp_path / "m.sqlite")
+    assert reader.run_state(run_id) == RunState(RunStatus.UNKNOWN)
+    assert [o.key for o in reader.observations(run_id)] == ["k1"]
+    reader.close()
