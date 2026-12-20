@@ -5,10 +5,8 @@ import ssl
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sslyze import ServerHostnameCouldNotBeResolved
 
 import cbom.cli as cbom_cli
-import cbom.collectors.tls as tls_collector
 from cbom.cli import main
 from cbom.export.validate import validate_cbom
 from cbom.net.dns import DnsAnswer, DnsStatus
@@ -17,6 +15,7 @@ from helpers.dnsdata import DS, KSK, SOA, TLSA_HASH, ZSK
 from helpers.exportdoc import component, props
 from helpers.fakes import FakeResolver, ok
 from helpers.servers import serve
+from helpers.sysresolver import SystemResolver
 
 DKIM_P = base64.b64encode(rsa.generate_private_key(65537, 2048).public_key().public_bytes(
     serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
@@ -50,12 +49,7 @@ def offline(monkeypatch):
         fetched.append(domain)
         return POLICY
     monkeypatch.setattr("cbom.cli.fetch_mta_sts_policy", fetch)
-    real = tls_collector.ServerNetworkLocation
-    def location(host, port):
-        if host != "localhost":
-            raise ServerHostnameCouldNotBeResolved(host)  # never leave 127.0.0.1
-        return real(host, port)
-    monkeypatch.setattr("cbom.collectors.tls.ServerNetworkLocation", location)
+    SystemResolver(monkeypatch, {})  # only localhost resolves: never leave 127.0.0.1
     scopes = []
     real_build = cbom_cli.build_collectors
     def build(settings, scope=()):

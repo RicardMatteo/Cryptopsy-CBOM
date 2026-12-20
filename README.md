@@ -14,6 +14,8 @@ Ce que l'outil ne fait pas : pas de score de risque, pas de rapport, pas d'analy
 
 `scan` envoie du trafic actif vers les cibles (connexions TLS, requêtes DNS, récupération de la politique MTA-STS). Ne le lancer que sur un périmètre couvert par une autorisation écrite du client. `discover` est passif : requêtes DNS et recherche dans les journaux Certificate Transparency (crt.sh), aucune connexion aux serveurs du client. Le scan refuse toute cible absente du fichier de cibles validé.
 
+Résolution des noms : pour toute connexion active (TLS, STARTTLS, politique MTA-STS), seul le nom absolu (`www.example.com.`) est résolu, une fois, puis l'outil se connecte à l'adresse obtenue. Les domaines `search` de `/etc/resolv.conf` ne sont donc jamais appliqués : un nom approuvé mais mort donne `DNS resolution failed`, jamais une connexion à un autre hôte. Conséquence pour `/etc/hosts` : c'est le résolveur du système qui décide. systemd-resolved en tient compte, mais la glibc seule (`hosts: files dns`) n'y trouve pas un nom absolu. Ne pas compter dessus pour rediriger une cible. `localhost` désigne toujours la boucle locale.
+
 ## Installation
 
 ```

@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import http.client
+import socket
+import ssl
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from cbom import __version__
 from cbom.core.scope import is_valid_host
+from cbom.net.resolve import NameResolutionError, resolve_absolute
 
+_PORT = 443
+_PATH = "/.well-known/mta-sts.txt"
 MAX_POLICY_BYTES = 65536
 _CHUNK = 4096
 DEADLINE_FACTOR = 3
@@ -27,15 +31,32 @@ class PolicyFetchError(Exception):
     pass
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """RFC 8461: redirects must not be followed; urllib then raises HTTPError 3xx."""
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS to addresses resolved beforehand; `host` stays the name for SNI, certificate and Host header.
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+    Unlike urllib, http.client knows neither environment proxies nor redirects (RFC 8461 forbids them).
+    """
 
+    def __init__(self, host: str, port: int, addresses: tuple[str, ...], timeout_s: float):
+        super().__init__(host, port, timeout=timeout_s, context=ssl.create_default_context())
+        self._addresses = addresses
 
-# ProxyHandler({}) ignores environment proxies: the request goes only to the approved host.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    def connect(self) -> None:
+        sock = self._open()
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+    def _open(self) -> socket.socket:
+        for index, address in enumerate(self._addresses, 1):
+            try:
+                return socket.create_connection((address, self.port), self.timeout)
+            except OSError:
+                if index == len(self._addresses):
+                    raise
+        raise OSError("no address")
 
 
 def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
@@ -71,7 +92,7 @@ def _read_bounded(resp, budget: float, clock: Callable[[], float], started: floa
 
     `read1` returns after one underlying read, so the deadline is checked between every
     packet. Limit: the deadline is not enforced while response headers are still arriving
-    (urllib's timeout there is per socket operation).
+    (the timeout there is per socket operation).
     """
     started = clock() if started is None else started
     body = b""
@@ -92,23 +113,26 @@ def fetch_mta_sts_policy(domain: str, timeout_s: float,
                          clock: Callable[[], float] = time.monotonic) -> str:
     if not is_valid_host(domain):
         raise PolicyFetchError("invalid domain")
-    url = f"https://mta-sts.{domain}/.well-known/mta-sts.txt"
+    host = f"mta-sts.{domain}"
     budget = timeout_s * DEADLINE_FACTOR
     started = clock()
+    conn = None
     try:
-        with _OPENER.open(url, timeout=timeout_s) as resp:
+        conn = _PinnedHTTPSConnection(host, _PORT, resolve_absolute(host), timeout_s)
+        conn.request("GET", _PATH, headers={"User-Agent": f"cbom/{__version__}", "Connection": "close"})
+        with conn.getresponse() as resp:
             if resp.status != 200:
                 raise PolicyFetchError(f"HTTP {resp.status}")
             body = _read_bounded(resp, budget, clock, started)
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        raise PolicyFetchError(f"HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise PolicyFetchError(str(exc.reason)) from exc
+    except NameResolutionError as exc:
+        raise PolicyFetchError(f"DNS resolution failed: {exc}") from exc
     except http.client.HTTPException as exc:
         raise PolicyFetchError(f"{type(exc).__name__}: {exc}") from exc
     except (OSError, ValueError) as exc:
-        raise PolicyFetchError(str(exc)) from exc
+        raise PolicyFetchError(str(exc) or type(exc).__name__) from exc
+    finally:
+        if conn is not None:
+            conn.close()
     if len(body) > MAX_POLICY_BYTES:
         raise PolicyFetchError("policy larger than 64 KiB")
     try:

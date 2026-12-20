@@ -54,7 +54,7 @@ class DnsPythonResolver:
 
     def query(self, name: str, rdtype: str) -> DnsAnswer:
         try:
-            answer = self._resolver.resolve(name, rdtype)
+            answer = self._resolver.resolve(name, rdtype, search=False)  # absolute name only
             rdatas = list(answer)
         except dns.resolver.NXDOMAIN:
             return DnsAnswer(DnsStatus.NXDOMAIN)

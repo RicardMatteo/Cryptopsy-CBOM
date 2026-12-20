@@ -5,7 +5,7 @@ import ssl
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SILENT_TIMEOUT_S = 3
@@ -60,6 +60,7 @@ PREAMBLES: dict[str, Callable[[socket.socket], bool]] = {
 class LocalServer:
     port: int
     connections: int = 0
+    server_names: list[str | None] = field(default_factory=list)
 
 
 def free_port() -> int:
@@ -78,6 +79,7 @@ def serve(cert_pem: Path, key_pem: Path, mode: str = "tls"):
     preamble = PREAMBLES[mode]
     lock = threading.Lock()
     state = LocalServer(port=0)
+    tls.sni_callback = lambda sock, name, ctx: state.server_names.append(name)
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):

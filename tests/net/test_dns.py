@@ -10,7 +10,7 @@ class FakeAnswer(list):
         self.canonical_name = dns.name.from_text(canonical)
 
 def answer_with(*rdatas, canonical="example.com."):
-    return lambda self, name, rdtype: FakeAnswer(rdatas, canonical)
+    return lambda self, name, rdtype, search: FakeAnswer(rdatas, canonical)
 
 @pytest.mark.parametrize("rdtype,text,expected", [
     ("TXT", '"v=spf1 " "-all"', ("v=spf1 -all",)),
@@ -40,8 +40,27 @@ def test_mx_sorted_by_preference(monkeypatch):
                                         (dns.resolver.NoAnswer(), DnsStatus.NODATA),
                                         (dns.exception.Timeout(), DnsStatus.ERROR)])
 def test_failures_map_to_status(monkeypatch, exc, status):
-    def boom(self, name, rdtype): raise exc
+    def boom(self, name, rdtype, search): raise exc
     monkeypatch.setattr(dns.resolver.Resolver, "resolve", boom)
     result = DnsPythonResolver().query("example.com", "TXT")
     assert result.status is status and result.records == ()
     assert (result.error is not None) == (status is DnsStatus.ERROR)
+
+
+def test_search_domains_are_never_applied(monkeypatch):
+    asked = []
+
+    class NoNameservers(dns.resolver.Resolver):
+        def __init__(self):
+            super().__init__(configure=False)
+            self.nameservers = ["127.0.0.1"]
+            # Even with a resolver that would apply them by default.
+            self.search, self.use_search_by_default = [dns.name.from_text("corp.test")], True
+
+        def _get_qnames_to_try(self, qname, search):
+            asked.extend(n.to_text() for n in super()._get_qnames_to_try(qname, search))
+            raise dns.resolver.NXDOMAIN  # nothing is sent
+    monkeypatch.setattr(dns.resolver, "Resolver", NoNameservers)
+    DnsPythonResolver().query("dead.example.com", "TXT")
+    DnsPythonResolver().query("intranet", "TXT")
+    assert asked == ["dead.example.com.", "intranet."]

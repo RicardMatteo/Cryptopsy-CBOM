@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum as G
-from sslyze import ServerHostnameCouldNotBeResolved, errors
+from sslyze import errors
 from sslyze.plugins.supported_groups_plugin import SupportedGroupsScanResult
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum, ScanCommandErrorReasonEnum
 
@@ -15,6 +15,7 @@ from cbom.core.scope import OutOfScopeError, Target
 from helpers.certs import make_leaf_pem
 from helpers.factories import T0, make_ctx
 from helpers.servers import free_port, serve
+from helpers.sysresolver import SystemResolver
 
 FAST = ScanSettings(interval_s=0, network_timeout_s=1, network_max_retries=0)
 
@@ -77,13 +78,33 @@ def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
 
 
 def test_unresolvable_host_is_undetermined(monkeypatch):
-    def unresolvable(*args, **kwargs):
-        raise ServerHostnameCouldNotBeResolved("nope")
-    monkeypatch.setattr("cbom.collectors.tls.ServerNetworkLocation", unresolvable)
+    system = SystemResolver(monkeypatch, {"gone.example.com": ["127.0.0.1"]})  # relative name: search domain
     target = Target("tls", "gone.example.com", 443)
     (obs,) = TlsCollector().collect(target, make_ctx([target]))
     assert obs.kind is AssetKind.SERVICE and obs.key == f"service:{target.uri}"
     assert obs.determined is False and obs.attributes["reason"].startswith("DNS resolution failed: ")
+    assert system.names == ["gone.example.com."]
+
+
+@pytest.mark.parametrize("kind", ["tls", "smtp", "imap"])
+def test_search_domain_never_redirects_a_scan(leaf, monkeypatch, kind):
+    with serve(*leaf, mode=kind) as srv:
+        SystemResolver(monkeypatch, {"dead.example.com": ["127.0.0.1"],
+                                     "dead.example.com.corp.test.": ["127.0.0.1"]})
+        target = Target(kind, "dead.example.com", srv.port)
+        (obs,) = TlsCollector().collect(target, make_ctx([target]))
+    assert srv.connections == 0 and obs.determined is False
+
+
+@pytest.mark.parametrize("kind", ["tls", "smtp", "imap"])
+def test_absolute_name_is_resolved_once_and_sni_keeps_the_original_name(leaf, monkeypatch, kind):
+    system = SystemResolver(monkeypatch, {"www.example.com.": ["127.0.0.1"]})
+    with serve(*leaf, mode=kind) as srv:
+        target = Target(kind, "www.example.com", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    assert system.names == ["www.example.com."]
+    assert set(srv.server_names) == {"www.example.com", None}  # None: the scanner's own no-SNI check
+    assert [o.key for o in obs if o.kind is AssetKind.PROTOCOL] == [f"protocol:{target.uri}:TLSv1.2"]
 
 
 def test_unsupported_key_type_keeps_protocol_observations(leaf, monkeypatch):

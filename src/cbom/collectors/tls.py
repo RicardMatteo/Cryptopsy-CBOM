@@ -5,8 +5,8 @@ from traceback import TracebackException
 
 from cryptography.utils import CryptographyDeprecationWarning
 from nassl.ephemeral_key_info import OpenSslGroupTypeEnum
-from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerHostnameCouldNotBeResolved,
-                    ServerNetworkConfiguration, ServerNetworkLocation, ServerScanRequest)
+from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerNetworkConfiguration,
+                    ServerNetworkLocation, ServerScanRequest)
 from sslyze.errors import (
     ConnectionToServerFailed, ConnectionToServerTimedOut, ServerRejectedConnection,
     ServerRejectedOpportunisticTlsNegotiation, ServerRejectedTlsHandshake,
@@ -19,6 +19,7 @@ from cbom.collectors.x509 import UnsupportedPublicKeyError, certificate_observat
 from cbom.core.collector import CollectorContext
 from cbom.core.model import AssetKind, Method, Observation, undetermined
 from cbom.core.scope import Target
+from cbom.net.resolve import NameResolutionError, resolve_absolute
 
 SOURCE = "tls.sslyze"
 
@@ -166,12 +167,13 @@ class TlsCollector:
         ctx.guard.check(target)
         settings = ctx.settings
         try:
-            location = ServerNetworkLocation(target.host, target.port)
-        except ServerHostnameCouldNotBeResolved as exc:
+            address = resolve_absolute(target.host)[0]
+        except NameResolutionError as exc:
             return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
                                  f"DNS resolution failed: {exc}", ctx.now())]
+        # Given an address, the scanner never resolves the name: every connection goes to that address.
         request = ServerScanRequest(
-            server_location=location,
+            server_location=ServerNetworkLocation(target.host, target.port, ip_address=address),
             network_configuration=ServerNetworkConfiguration(
                 tls_server_name_indication=target.host,
                 tls_opportunistic_encryption=STARTTLS[target.kind],
