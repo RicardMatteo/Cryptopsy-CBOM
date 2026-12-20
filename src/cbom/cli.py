@@ -147,6 +147,10 @@ def _scan(args: argparse.Namespace) -> int:
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 code = EXIT_TERMINATED if isinstance(stop, _Terminated) else EXIT_INTERRUPTED
                 state = store.run_state(run.run_id)
+                if state.status is RunStatus.INCOMPLETE and not state.missing:
+                    # Stopped between the last target and the end of the run: nothing is missing.
+                    store.finish_run(run.run_id, _now())
+                    state = store.run_state(run.run_id)
                 print(f"scan interrupted: {_targets_done(state)}", file=sys.stderr, flush=True)
                 count, gaps = _write_cbom(store.observations(run.run_id), run, state, args.output)
     finally:

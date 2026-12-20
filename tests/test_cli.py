@@ -437,3 +437,20 @@ def test_sigterm_behaves_like_ctrl_c_and_exits_143(tmp_path, monkeypatch, capsys
         signal.signal(signal.SIGTERM, before)
     assert capsys.readouterr().err.splitlines()[-1] == "scan interrupted: 1/3 targets completed"
     assert run_status(tmp_path / "cbom.json") == ["incomplete"]
+
+
+def test_interrupt_after_the_last_target_finishes_the_run(tmp_path, monkeypatch, capsys):
+    import cbom.cli as cli
+    real = cli._print_progress
+
+    def interrupted(index, total, *rest):  # called between the last completion and the end of the run
+        real(index, total, *rest)
+        if index == total:
+            raise KeyboardInterrupt
+    monkeypatch.setattr("cbom.cli._print_progress", interrupted)
+    collecting(monkeypatch, lambda target: None)
+    assert scan(tmp_path, THREE) == 130
+    assert capsys.readouterr().err.splitlines()[-1] == "scan interrupted: 3/3 targets completed"
+    assert run_status(tmp_path / "cbom.json") == ["complete"]
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
+    assert capsys.readouterr().err == ""
