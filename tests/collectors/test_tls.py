@@ -211,7 +211,10 @@ def test_served_certificate_with_a_broken_extension_keeps_the_endpoint(tmp_path)
         target = Target("tls", "localhost", srv.port)
         obs = TlsCollector().collect(target, make_ctx([target]))
     (gap,) = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
-    assert gap.determined is False and gap.attributes["reason"]
+    assert gap.determined is False
+    assert gap.attributes["reason"] == "certificate could not be read by the scanner"
+    assert gap.attributes["detail"].startswith("BUG_IN_SSLYZE: ValueError: ")
+    assert "site-packages" not in gap.attributes["detail"]  # no path of the machine running the scan
     assert [o.attributes["version"] for o in obs if o.kind is AssetKind.PROTOCOL] == ["TLSv1.2"]
 
 

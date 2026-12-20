@@ -183,9 +183,10 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
 
     info = scan.certificate_info
     if info.status is ScanCommandAttemptStatusEnum.ERROR:
+        detail = ": ".join(filter(None, (_command_error(info), _raw_error(info.error_trace))))
         observations.append(undetermined(
             AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE,
-            f"scan command error: {_command_error(info)}", observed_at))
+            "certificate could not be read by the scanner", observed_at, detail=detail))
     elif info.status is ScanCommandAttemptStatusEnum.COMPLETED:
         chains = [d.received_certificate_chain for d in info.result.certificate_deployments]
         observations.extend(certificate_observations(chains, target, observed_at))
