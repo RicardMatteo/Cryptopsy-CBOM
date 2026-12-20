@@ -98,6 +98,7 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:run_status` | dans `metadata.properties` : `complete` (toutes les cibles prévues ont été traitées), `incomplete` (scan interrompu) ou `unknown` (base créée avant l'enregistrement de cette information : des cibles peuvent manquer) |
 | `cbom:status` | `determined` ou `undetermined` |
 | `cbom:undetermined_reason` | pourquoi on n'a pas pu conclure (présent si undetermined) |
+| `cbom:undetermined_detail` | message technique brut de l'outil de scan, quand il existe (absent des bases antérieures) |
 | `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
 | `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`). `not-scanned` : cible prévue mais non terminée avant l'interruption du scan (nom : l'uri) ; sans provenance, puisque rien n'a été conclu. Une cible interrompue à mi-chemin garde aussi ses observations |
 | `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |

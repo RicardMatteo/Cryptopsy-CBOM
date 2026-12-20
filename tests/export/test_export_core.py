@@ -138,3 +138,20 @@ def test_undetermined_component_is_reported_with_low_confidence():
     assert p["cbom:status"] == ["undetermined"]
     identity = c["evidence"]["identity"][0]
     assert identity["confidence"] == 0.3 and identity["methods"][0]["confidence"] == 0.3
+
+
+@pytest.mark.parametrize("kind", [AssetKind.SERVICE, AssetKind.CERTIFICATE, AssetKind.PROTOCOL])
+def test_undetermined_detail_is_exported_for_any_kind_when_present(kind):
+    args = (kind, "gap:x", "tls://www.example.com:443", "tls.scanner", "connectivity error: connection refused", T0)
+    with_detail = props(component(export_doc([undetermined(*args, detail="raw.Error: text")]), "gap:x"))
+    assert with_detail["cbom:undetermined_detail"] == ["raw.Error: text"]
+    assert with_detail["cbom:undetermined_reason"] == ["connectivity error: connection refused"]
+    # Observations stored by earlier scans have no detail: nothing is added.
+    without = props(component(export_doc([undetermined(*args)]), "gap:x"))
+    assert without == {k: v for k, v in with_detail.items() if k != "cbom:undetermined_detail"}
+
+
+def test_detail_of_a_determined_observation_is_not_a_gap():
+    obs = spf()
+    obs.attributes["detail"] = "x"
+    assert "cbom:undetermined_detail" not in props(component(export_doc([obs]), "spf:example.com"))

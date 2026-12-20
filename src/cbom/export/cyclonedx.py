@@ -309,6 +309,8 @@ def _decorate(comp: Component, primary: Observation, evidence: Sequence[Observat
     comp.properties.add(_prop("status", "determined" if primary.determined else "undetermined"))
     if not primary.determined:
         comp.properties.add(_prop("undetermined_reason", str(primary.attributes.get("reason", ""))))
+        if primary.attributes.get("detail"):
+            comp.properties.add(_prop("undetermined_detail", str(primary.attributes["detail"])))
     comp.properties.add(_prop("provenance:method", primary.method.value))
     comp.properties.add(_prop("provenance:confidence", confidence.value))
     for source in sorted({o.source for o in evidence}):

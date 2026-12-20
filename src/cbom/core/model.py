@@ -64,7 +64,9 @@ class Observation:
 
 
 def undetermined(kind: AssetKind, key: str, target: str, source: str,
-                 reason: str, observed_at: datetime) -> Observation:
+                 reason: str, observed_at: datetime, *, detail: str | None = None) -> Observation:
+    """A gap. `reason` is for the reader; `detail` keeps the raw technical text when it says more."""
+    attributes = {"reason": reason} if detail is None else {"reason": reason, "detail": detail}
     return Observation(kind=kind, key=key, target=target, source=source,
                        method=Method.DETECTED, observed_at=observed_at,
-                       attributes={"reason": reason}, determined=False)
+                       attributes=attributes, determined=False)

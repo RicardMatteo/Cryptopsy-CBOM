@@ -1,13 +1,14 @@
 import ssl
+from traceback import TracebackException
 from types import SimpleNamespace
 
 import pytest
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum as G
-from sslyze import ServerHostnameCouldNotBeResolved
+from sslyze import ServerHostnameCouldNotBeResolved, errors
 from sslyze.plugins.supported_groups_plugin import SupportedGroupsScanResult
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum, ScanCommandErrorReasonEnum
 
-from cbom.collectors.tls import TlsCollector, group_observations
+from cbom.collectors.tls import TlsCollector, connectivity_gap, group_observations
 from cbom.core.pacing import ScanSettings
 from cbom.core.model import AssetKind
 from cbom.core.scope import OutOfScopeError, Target
@@ -69,7 +70,10 @@ def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
     assert len(obs) == 1
     assert obs[0].kind is AssetKind.SERVICE and obs[0].determined is False
     assert obs[0].key == f"service:{target.uri}"
-    assert obs[0].attributes["reason"].startswith("connectivity error: ")
+    assert obs[0].attributes["reason"] == "connectivity error: " + {
+        "closed": "connection refused", "silent": "STARTTLS negotiation failed",
+        "smtp-plain": "STARTTLS rejected by the server"}[mode]
+    assert obs[0].attributes["detail"].startswith("sslyze.errors.") and f"localhost:{target.port}" in obs[0].attributes["detail"]
 
 
 def test_unresolvable_host_is_undetermined(monkeypatch):
@@ -170,3 +174,43 @@ def test_tls13_endpoint_reports_hybrid_groups(leaf):
         obs = TlsCollector().collect(target, make_ctx([target]))
     groups = {o.attributes["group"]: o.attributes["pqc"] for o in obs if o.kind is AssetKind.TLS_GROUP}
     assert groups["X25519MLKEM768"] == "hybrid"
+
+
+def trace_of(cls, message):
+    error = cls(server_location=SimpleNamespace(display_string="www.example.com:443"),
+                network_configuration=None, error_message=message)
+    return TracebackException.from_exception(error)
+
+
+PROBING_FAILED = "TLS probing failed: could not find a TLS version and cipher suite supported by the server"
+
+
+@pytest.mark.parametrize("cls,message,reason", [
+    (errors.ServerTlsConfigurationNotSupported, PROBING_FAILED, "no TLS version or cipher suite accepted by the server"),
+    (errors.ServerTlsConfigurationNotSupported, "WARNING: Server only supports SSL 2.0 and is therefore affected",
+     "the server only supports SSL 2.0"),
+    (errors.ConnectionToServerTimedOut, "x", "connection timed out"),
+    (errors.ServerRejectedConnection, "x", "connection refused"),
+    (errors.ServerRejectedOpportunisticTlsNegotiation, "SMTP STARTTLS rejected: no", "STARTTLS rejected by the server"),
+    (errors.ServerRejectedOpportunisticTlsNegotiation, "Unexpected error while performing the SMTP EHLO handshake: x",
+     "STARTTLS negotiation failed"),
+    (errors.TlsHandshakeTimedOut, "x", "TLS handshake timed out"),
+    (errors.ServerRejectedTlsHandshake, "x", "TLS handshake rejected by the server"),
+    (errors.ConnectionToServerFailed, "x", "connection failed")])
+def test_connectivity_reason_is_plain_and_the_raw_text_is_kept(cls, message, reason):
+    gap = connectivity_gap(trace_of(cls, message), TARGET, T0)
+    assert gap.attributes == {
+        "reason": f"connectivity error: {reason}",
+        "detail": f'sslyze.errors.{cls.__name__}: www.example.com:443 -> "{message}".'}
+
+
+def test_unknown_connectivity_error_keeps_its_text_without_the_module_path():
+    gap = connectivity_gap(trace_of(errors.ConnectionToHttpProxyFailed, "a.b.c: no"), TARGET, T0)
+    raw = 'ConnectionToHttpProxyFailed: www.example.com:443 -> "a.b.c: no".'
+    assert gap.attributes == {"reason": f"connectivity error: {raw}", "detail": f"sslyze.errors.{raw}"}
+    builtin = connectivity_gap(TracebackException.from_exception(OSError("odd")), TARGET, T0)
+    assert builtin.attributes["reason"] == "connectivity error: OSError: odd"
+
+
+def test_connectivity_error_without_a_trace_has_no_detail():
+    assert connectivity_gap(None, TARGET, T0).attributes == {"reason": "connectivity error: no TLS connectivity"}

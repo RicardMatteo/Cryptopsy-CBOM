@@ -7,6 +7,10 @@ from cryptography.utils import CryptographyDeprecationWarning
 from nassl.ephemeral_key_info import OpenSslGroupTypeEnum
 from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerHostnameCouldNotBeResolved,
                     ServerNetworkConfiguration, ServerNetworkLocation, ServerScanRequest)
+from sslyze.errors import (
+    ConnectionToServerFailed, ConnectionToServerTimedOut, ServerRejectedConnection,
+    ServerRejectedOpportunisticTlsNegotiation, ServerRejectedTlsHandshake,
+    ServerTlsConfigurationNotSupported, TlsHandshakeTimedOut)
 from sslyze.plugins.scan_commands import ScanCommand
 from sslyze.scanner.models import ServerConnectivityStatusEnum, ServerScanResult, ServerScanStatusEnum
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
@@ -41,8 +45,43 @@ GROUP_TYPES: dict[OpenSslGroupTypeEnum, tuple[str, str]] = {
 }
 
 
-def _trace_text(trace: TracebackException | None) -> str:
-    return "".join(trace.format_exception_only()).strip() if trace else "no TLS connectivity"
+def _qualified(cls: type[Exception]) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+# Exact exception type, as a traceback prints it -> what a reader needs to know.
+CONNECTIVITY_REASONS: dict[str, str] = {_qualified(cls): reason for cls, reason in {
+    ServerTlsConfigurationNotSupported: "no TLS version or cipher suite accepted by the server",
+    ConnectionToServerTimedOut: "connection timed out",
+    ServerRejectedConnection: "connection refused",
+    ServerRejectedOpportunisticTlsNegotiation: "STARTTLS rejected by the server",
+    TlsHandshakeTimedOut: "TLS handshake timed out",
+    ServerRejectedTlsHandshake: "TLS handshake rejected by the server",
+    ConnectionToServerFailed: "connection failed",
+}.items()}
+
+# Same exception type, different finding: only the scanner's message tells them apart.
+_REASONS_BY_MESSAGE = (
+    (_qualified(ServerTlsConfigurationNotSupported), "Server only supports SSL 2.0",
+     "the server only supports SSL 2.0"),
+    (_qualified(ServerRejectedOpportunisticTlsNegotiation), "Unexpected error while performing",
+     "STARTTLS negotiation failed"),
+)
+
+
+def _connectivity_reason(raw: str) -> str:
+    error_type, sep, message = raw.partition(": ")
+    for known_type, fragment, reason in _REASONS_BY_MESSAGE:
+        if error_type == known_type and fragment in message:
+            return reason
+    return CONNECTIVITY_REASONS.get(error_type) or f"{error_type.rpartition('.')[2]}{sep}{message}"
+
+
+def connectivity_gap(trace: TracebackException | None, target: Target, observed_at: datetime) -> Observation:
+    raw = "".join(trace.format_exception_only()).strip() if trace else None
+    reason = "no TLS connectivity" if raw is None else _connectivity_reason(raw)
+    return undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
+                        f"connectivity error: {reason}", observed_at, detail=raw)
 
 
 def _command_error(attempt) -> str:
@@ -73,9 +112,7 @@ def observations_from_result(result: ServerScanResult, target: Target,
     endpoint = f"{target.host}:{target.port}"
     if (result.connectivity_status is ServerConnectivityStatusEnum.ERROR
             or result.scan_status is not ServerScanStatusEnum.COMPLETED or result.scan_result is None):
-        return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
-                             f"connectivity error: {_trace_text(result.connectivity_error_trace)}",
-                             observed_at)]
+        return [connectivity_gap(result.connectivity_error_trace, target, observed_at)]
     scan = result.scan_result
     observations: list[Observation] = []
 
