@@ -20,7 +20,7 @@ from cyclonedx.output.json import JsonV1Dot6
 
 from cbom import __version__
 from cbom.core.model import AssetKind, Confidence, Method, Observation
-from cbom.core.store import RunInfo
+from cbom.core.store import RunInfo, RunState, RunStatus
 from cbom.export.validate import validate_cbom
 
 PREFIX = "cbom:"
@@ -317,7 +317,17 @@ def _decorate(comp: Component, primary: Observation, evidence: Sequence[Observat
                               max(o.observed_at for o in evidence).isoformat()))
 
 
-def build_bom(observations: Sequence[Observation], run: RunInfo) -> Bom:
+def _not_scanned(target: str) -> Component:
+    """Gap for a planned target the run never finished: nothing was observed, so no provenance is claimed."""
+    comp = Component(type=ComponentType.APPLICATION, name=target, bom_ref=f"not-scanned:{target}")
+    comp.properties.add(_prop("asset", "not-scanned"))
+    comp.properties.add(_prop("status", "undetermined"))
+    comp.properties.add(_prop("undetermined_reason", "scan interrupted before this target was completed"))
+    return comp
+
+
+def build_bom(observations: Sequence[Observation], run: RunInfo,
+              state: RunState = RunState(RunStatus.UNKNOWN)) -> Bom:
     groups: dict[str, list[Observation]] = {}
     for obs in observations:
         groups.setdefault(obs.key, []).append(obs)
@@ -338,6 +348,7 @@ def build_bom(observations: Sequence[Observation], run: RunInfo) -> Bom:
     bom.metadata.tools.components.add(
         Component(type=ComponentType.APPLICATION, name="cbom", version=__version__))
     bom.metadata.properties.add(_prop("run_id", run.run_id))
+    bom.metadata.properties.add(_prop("run_status", state.status.value))
     owners = _key_owners([_primary(g) for g in groups.values()])
     for ref, owner in owners.items():
         components[ref].name = f"{components[ref].name} ({_key_label(owner)})"
@@ -345,6 +356,8 @@ def build_bom(observations: Sequence[Observation], run: RunInfo) -> Bom:
         evidence = evidence_obs[ref]
         _decorate(comp, _primary(evidence), evidence)
         bom.components.add(comp)
+    for target in state.missing:
+        bom.components.add(_not_scanned(target))
     return bom
 
 

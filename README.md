@@ -76,6 +76,8 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 
 Chaque scan est un « run » enregistré dans le fichier SQLite.
 
+Scan interrompu (Ctrl-C) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130. Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Ces cibles comptent dans `(U undetermined)`, mais pas dans `N observations`. Un second Ctrl-C arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
+
 ### 4. Export sans rescanner
 
 ```
@@ -83,9 +85,9 @@ cbom export --db client.sqlite --output cbom.json              # dernier run
 cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 ```
 
-L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM.
+L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
-Codes retour : 0 succès, 1 erreur d'usage (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible), 2 entrée invalide (domaine invalide, fichier de cibles incorrect ou sans cible, dossier de sortie inexistant).
+Codes retour : 0 succès, 1 erreur d'usage (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible), 2 entrée invalide (domaine invalide, fichier de cibles incorrect ou sans cible, dossier de sortie inexistant), 130 scan interrompu par Ctrl-C (CBOM incomplet écrit).
 
 ## Lire le CBOM
 
@@ -93,10 +95,11 @@ Toutes les propriétés ont le préfixe `cbom:`.
 
 | Propriété | Sens |
 |---|---|
+| `cbom:run_status` | dans `metadata.properties` : `complete` (toutes les cibles prévues ont été traitées), `incomplete` (scan interrompu) ou `unknown` (base créée avant l'enregistrement de cette information : des cibles peuvent manquer) |
 | `cbom:status` | `determined` ou `undetermined` |
 | `cbom:undetermined_reason` | pourquoi on n'a pas pu conclure (présent si undetermined) |
 | `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
-| `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`) |
+| `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`). `not-scanned` : cible prévue mais non terminée avant l'interruption du scan (nom : l'uri) ; sans provenance, puisque rien n'a été conclu. Une cible interrompue à mi-chemin garde aussi ses observations |
 | `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |
 | `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
 | `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
@@ -109,6 +112,9 @@ Exemples avec jq :
 # Tout ce qui est undetermined, avec la raison
 jq -r '.components[] | select(any(.properties[]?; .name=="cbom:status" and .value=="undetermined"))
   | [.name, (.properties[] | select(.name=="cbom:undetermined_reason") | .value)] | @tsv' cbom.json
+
+# Le scan est-il allé au bout ?
+jq -r '.metadata.properties[] | select(.name=="cbom:run_status") | .value' cbom.json
 
 # Collecteurs en erreur
 jq -r '.components[] | select(any(.properties[]?; .name=="cbom:asset" and .value=="collector-error")) | .name' cbom.json

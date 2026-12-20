@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,13 +32,28 @@ CREATE TABLE IF NOT EXISTS observations (
     attributes_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS observations_run ON observations(run_id, id);
+CREATE TABLE IF NOT EXISTS run_targets (
+    run_id TEXT NOT NULL REFERENCES runs(run_id),
+    target TEXT NOT NULL,
+    PRIMARY KEY (run_id, target)
+);
+CREATE TABLE IF NOT EXISTS target_completions (
+    run_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, target)
+);
+CREATE TABLE IF NOT EXISTS run_completions (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+    finished_at TEXT NOT NULL
+);
 """
 
 _TRIGGERS = "".join(
     f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table}
         BEGIN SELECT RAISE(ABORT, 'append-only'); END;
     """
-    for table in ("runs", "observations")
+    for table in ("runs", "observations", "run_targets", "target_completions", "run_completions")
     for op in ("UPDATE", "DELETE")
 )
 
@@ -48,12 +65,37 @@ class RunInfo:
     targets_text: str
 
 
+class RunStatus(StrEnum):
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+    UNKNOWN = "unknown"  # no planned targets recorded: completeness cannot be proved either way
+
+
+@dataclass(frozen=True)
+class RunState:
+    status: RunStatus
+    planned: int = 0
+    missing: tuple[str, ...] = ()  # planned targets not fully processed, in scan order
+
+
 class ObservationStore:
     """Append-only SQLite store of raw observations, grouped by run."""
 
     def __init__(self, path: Path) -> None:
         self._con = sqlite3.connect(path)
         self._con.executescript(_SCHEMA + _TRIGGERS)
+
+    @classmethod
+    def open_read_only(cls, path: Path) -> ObservationStore:
+        """Open an existing database without creating or changing anything, whatever its age.
+
+        mode=rw rather than mode=ro: a scan killed in the middle of a write leaves a journal that
+        SQLite must be allowed to roll back before reading. query_only refuses any write of ours.
+        """
+        store = cls.__new__(cls)
+        store._con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
+        store._con.execute("PRAGMA query_only = ON")
+        return store
 
     def start_run(self, targets_text: str, started_at: datetime) -> RunInfo:
         run = RunInfo(uuid4().hex, started_at, targets_text)
@@ -78,6 +120,47 @@ class ObservationStore:
                  json.dumps(o.attributes, sort_keys=True)),
             )
 
+    def plan_targets(self, run_id: str, targets: Sequence[str]) -> None:
+        """Record, before any collection, every target the run is meant to process."""
+        with self._con:
+            self._con.executemany("INSERT INTO run_targets (run_id, target) VALUES (?, ?)",
+                                  [(run_id, target) for target in targets])
+
+    def complete_target(self, run_id: str, target: str, finished_at: datetime) -> None:
+        """Record that every collector is done with the target, gaps included."""
+        if self._con.execute("SELECT 1 FROM run_targets WHERE run_id = ? AND target = ?",
+                             (run_id, target)).fetchone() is None:
+            raise KeyError((run_id, target))
+        with self._con:
+            self._con.execute("INSERT INTO target_completions (run_id, target, finished_at) VALUES (?, ?, ?)",
+                              (run_id, target, finished_at.isoformat()))
+
+    def finish_run(self, run_id: str, finished_at: datetime) -> None:
+        state = self.run_state(run_id)
+        if not state.planned or state.missing:
+            raise ValueError(f"run {run_id} is not complete")
+        with self._con:
+            self._con.execute("INSERT INTO run_completions (run_id, finished_at) VALUES (?, ?)",
+                              (run_id, finished_at.isoformat()))
+
+    def run_state(self, run_id: str) -> RunState:
+        if not self._has_table("run_targets"):
+            return RunState(RunStatus.UNKNOWN)
+        rows = self._con.execute(
+            "SELECT t.target, c.target IS NOT NULL FROM run_targets t LEFT JOIN target_completions c"
+            " ON c.run_id = t.run_id AND c.target = t.target WHERE t.run_id = ? ORDER BY t.rowid",
+            (run_id,)).fetchall()
+        if not rows:
+            return RunState(RunStatus.UNKNOWN)
+        missing = tuple(target for target, done in rows if not done)
+        finished = self._con.execute("SELECT 1 FROM run_completions WHERE run_id = ?", (run_id,)).fetchone()
+        status = RunStatus.COMPLETE if finished and not missing else RunStatus.INCOMPLETE
+        return RunState(status, planned=len(rows), missing=missing)
+
+    def _has_table(self, name: str) -> bool:
+        return self._con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                 (name,)).fetchone() is not None
+
     def observations(self, run_id: str) -> list[Observation]:
         rows = self._con.execute(
             "SELECT kind, key, target, source, method, observed_at, determined, weak,"
@@ -96,6 +179,8 @@ class ObservationStore:
         ]
 
     def runs(self) -> list[RunInfo]:
+        if not self._has_table("runs"):  # empty file opened read-only
+            return []
         rows = self._con.execute(
             "SELECT run_id, started_at, targets_text FROM runs ORDER BY started_at, rowid"
         ).fetchall()

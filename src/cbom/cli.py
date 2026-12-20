@@ -15,7 +15,7 @@ from cbom.core.collector import Collector, CollectorContext, kinds_of
 from cbom.core.pacing import Pacer, ScanSettings
 from cbom.core.runner import run_scan
 from cbom.core.scope import ScopeGuard, TargetsFileError, is_valid_host, normalize_host, parse_targets_file
-from cbom.core.store import ObservationStore, RunInfo
+from cbom.core.store import ObservationStore, RunInfo, RunStatus
 from cbom.discover import discover, render_targets_file
 from cbom.export.cyclonedx import build_bom, to_json
 from cbom.net.crtsh import fetch_ct_names
@@ -24,6 +24,7 @@ from cbom.net.mtasts import fetch_mta_sts_policy
 
 EXIT_USAGE = 1
 EXIT_INPUT = 2
+EXIT_INTERRUPTED = 130
 
 
 def build_collectors(settings: ScanSettings, scope: Sequence[str] = ()) -> list[Collector]:
@@ -43,10 +44,16 @@ def _now() -> datetime:
 
 
 def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> tuple[int, int]:
-    """Write the CBOM; return (observations, undetermined) as stored for the run."""
+    """Write the CBOM; return (stored observations, undetermined), unfinished targets being undetermined."""
     observations = store.observations(run.run_id)
-    output.write_text(to_json(build_bom(observations, run)), encoding="utf-8")
-    return len(observations), sum(1 for o in observations if not o.determined)
+    state = store.run_state(run.run_id)
+    output.write_text(to_json(build_bom(observations, run, state)), encoding="utf-8")
+    return len(observations), sum(1 for o in observations if not o.determined) + len(state.missing)
+
+
+def _targets_done(store: ObservationStore, run: RunInfo) -> str:
+    state = store.run_state(run.run_id)
+    return f"{state.planned - len(state.missing)}/{state.planned} targets completed"
 
 
 def _output_dir_error(output: Path) -> str | None:
@@ -101,16 +108,23 @@ def _scan(args: argparse.Namespace) -> int:
         return EXIT_INPUT
     collectors = build_collectors(settings, targets_file.scope)
     store = ObservationStore(args.db)
+    code = 0
     try:
         run = store.start_run(text, _now())
         ctx = CollectorContext(ScopeGuard(targets_file.targets), settings, _now)
-        run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
-                 progress=_print_progress)
-        count, gaps = _write_cbom(store, run, args.output)
+        try:
+            run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
+                     progress=_print_progress)
+            count, gaps = _write_cbom(store, run, args.output)
+        except KeyboardInterrupt:
+            # What was collected is kept and the CBOM names what is missing. A second Ctrl-C is not caught.
+            code = EXIT_INTERRUPTED
+            print(f"scan interrupted: {_targets_done(store, run)}", file=sys.stderr, flush=True)
+            count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()
     print(f"{count} observations ({gaps} undetermined) -> {args.output}")
-    return 0
+    return code
 
 
 def _print_progress(index: int, total: int, target, undetermined: int) -> None:
@@ -125,7 +139,7 @@ def _export(args: argparse.Namespace) -> int:
     if not args.db.is_file():
         print(f"no such database: {args.db}", file=sys.stderr)
         return EXIT_USAGE
-    store = ObservationStore(args.db)
+    store = ObservationStore.open_read_only(args.db)
     try:
         if args.run is None:
             run = store.latest_run()
@@ -137,6 +151,11 @@ def _export(args: argparse.Namespace) -> int:
             if run is None:
                 print(f"unknown run {args.run} in {args.db}", file=sys.stderr)
                 return EXIT_USAGE
+        status = store.run_state(run.run_id).status
+        if status is RunStatus.INCOMPLETE:
+            print(f"warning: run {run.run_id} is incomplete: {_targets_done(store, run)}", file=sys.stderr)
+        elif status is RunStatus.UNKNOWN:
+            print(f"warning: run {run.run_id} has no completion record: targets may be missing", file=sys.stderr)
         count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()

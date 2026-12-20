@@ -4,7 +4,7 @@ from cbom.core.model import AssetKind, undetermined
 from cbom.core.pacing import Pacer, ScanSettings
 from cbom.core.runner import ScanSummary, run_scan
 from cbom.core.scope import OutOfScopeError, Target
-from cbom.core.store import ObservationStore
+from cbom.core.store import ObservationStore, RunState, RunStatus
 from helpers.factories import T0, make_ctx, make_observation
 
 A, B = Target("tls", "a.example.com", 443), Target("tls", "b.example.com", 443)
@@ -97,3 +97,38 @@ def test_progress_callback_gets_index_total_target_and_undetermined_count(store)
     run_scan([A, B], [spy], store, run.run_id, make_ctx([A, B]), CountingPacer(),
              progress=lambda i, n, target, u: seen.append((i, n, target, u)))
     assert seen == [(1, 2, A, 1), (2, 2, B, 0)]
+
+
+C = Target("tls", "c.example.com", 443)
+
+class InterruptedCollector(SpyCollector):
+    """Yields one observation for the target, then the user presses Ctrl-C."""
+    def collect(self, target, ctx):
+        yield from super().collect(target, ctx)
+        if target == B:
+            raise KeyboardInterrupt
+
+def test_interrupted_run_keeps_observations_and_lists_unprocessed_targets(store):
+    run, seen = store.start_run("t", T0), []
+    with pytest.raises(KeyboardInterrupt):
+        run_scan([A, B, C], [InterruptedCollector()], store, run.run_id, make_ctx([A, B, C]), CountingPacer(),
+                 progress=lambda i, n, target, u: seen.append(target))
+    # B was interrupted halfway: its observation is kept, but it does not count as completed.
+    assert [o.target for o in store.observations(run.run_id)] == [A.uri, B.uri]
+    assert store.run_state(run.run_id) == RunState(RunStatus.INCOMPLETE, planned=3, missing=(B.uri, C.uri))
+    assert seen == [A]
+
+def test_run_with_every_target_processed_is_complete_even_with_collector_errors(store):
+    run = store.start_run("t", T0)
+    run_scan([A, B], [SpyCollector(fail_on=A)], store, run.run_id, make_ctx([A, B]), CountingPacer())
+    assert store.run_state(run.run_id) == RunState(RunStatus.COMPLETE, planned=2)
+
+def test_targets_are_planned_before_the_first_collection(store):
+    run, states = store.start_run("t", T0), []
+    class Peek:
+        name, kinds = "peek", {"tls": True}
+        def collect(self, target, ctx):
+            states.append(store.run_state(run.run_id))
+            return []
+    run_scan([A, B], [Peek()], store, run.run_id, make_ctx([A, B]), CountingPacer())
+    assert states[0] == RunState(RunStatus.INCOMPLETE, planned=2, missing=(A.uri, B.uri))

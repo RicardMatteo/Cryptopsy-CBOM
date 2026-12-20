@@ -9,7 +9,9 @@ from cbom.core.store import ObservationStore
 from cbom.export.validate import validate_cbom
 from cbom.net.crtsh import CtResult
 from helpers.certs import make_leaf_pem
+from helpers.factories import make_observation
 from helpers.fakes import FakeResolver, ok
+from helpers.olddb import OLD_RUN, make_old_database
 from helpers.servers import free_port, serve
 
 
@@ -180,3 +182,86 @@ def test_scan_reports_progress_per_target_on_stderr(tmp_path, leaf, capsys):
 def test_scan_without_scope_line_reports_no_line_number(tmp_path, capsys):
     assert scan(tmp_path, "tls localhost:443\n") == 2
     assert capsys.readouterr().err.strip() == "targets.txt: no scope line"
+
+
+THREE = "scope localhost\ntls localhost:1\ntls localhost:2\ntls localhost:3\n"
+
+
+@pytest.fixture
+def interrupted(tmp_path, monkeypatch):
+    """Scan three targets; Ctrl-C arrives halfway through the second."""
+    class Collector:
+        name, kinds = "fake", {"tls": True}
+        def collect(self, target, ctx):
+            yield make_observation(key=f"protocol:{target.uri}", target=target.uri,
+                                   attributes={"version": "TLSv1.2", "endpoint": f"localhost:{target.port}"})
+            if target.port == 2:
+                raise KeyboardInterrupt
+    monkeypatch.setattr("cbom.cli.build_collectors", lambda settings, scope=(): [Collector()])
+    return lambda: scan(tmp_path, THREE)
+
+
+def run_status(path):
+    return [p["value"] for p in json.loads(path.read_text())["metadata"]["properties"]
+            if p["name"] == "cbom:run_status"]
+
+
+def test_interrupted_scan_exits_130_and_writes_an_explicitly_incomplete_cbom(tmp_path, interrupted, capsys):
+    assert interrupted() == 130
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == ["[1/3] tls://localhost:1 ok", "scan interrupted: 1/3 targets completed"]
+    assert captured.out == f"2 observations (2 undetermined) -> {tmp_path / 'cbom.json'}\n"
+    text = (tmp_path / "cbom.json").read_text()
+    validate_cbom(text)
+    assert run_status(tmp_path / "cbom.json") == ["incomplete"]
+    assert {c["bom-ref"] for c in json.loads(text)["components"]} == {
+        "protocol:tls://localhost:1", "protocol:tls://localhost:2",
+        "not-scanned:tls://localhost:2", "not-scanned:tls://localhost:3"}
+
+
+def test_export_of_an_incomplete_run_warns_and_is_byte_identical(tmp_path, interrupted, capsys):
+    interrupted()
+    capsys.readouterr()
+    again = tmp_path / "again.json"
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(again)]) == 0
+    captured = capsys.readouterr()
+    (warning,) = captured.err.splitlines()
+    assert warning.startswith("warning: run ") and warning.endswith(" is incomplete: 1/3 targets completed")
+    assert "2 observations (2 undetermined) -> " in captured.out
+    assert again.read_bytes() == (tmp_path / "cbom.json").read_bytes()
+
+
+def test_interrupt_while_the_cbom_is_written_still_writes_it(tmp_path, leaf, monkeypatch, capsys):
+    import cbom.cli as cli
+    real, calls = cli.to_json, []
+    def once_interrupted(bom):
+        calls.append(bom)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return real(bom)
+    monkeypatch.setattr("cbom.cli.to_json", once_interrupted)
+    assert scan(tmp_path, f"scope localhost\ntls localhost:{free_port()}\n") == 130
+    assert "scan interrupted: 1/1 targets completed" in capsys.readouterr().err
+    assert run_status(tmp_path / "cbom.json") == ["complete"]
+
+
+def test_complete_scan_is_marked_complete_and_exports_without_warning(tmp_path, capsys):
+    assert scan(tmp_path, f"scope localhost\ntls localhost:{free_port()}\n") == 0
+    assert run_status(tmp_path / "cbom.json") == ["complete"]
+    capsys.readouterr()
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
+    assert capsys.readouterr().err == ""
+    assert (tmp_path / "e.json").read_bytes() == (tmp_path / "cbom.json").read_bytes()
+
+
+def test_export_of_an_old_database_is_unknown_and_warns(tmp_path, capsys):
+    db, out = tmp_path / "old.sqlite", tmp_path / "e.json"
+    make_old_database(db)
+    before = db.read_bytes()
+    db.chmod(0o444)
+    assert main(["export", "--db", str(db), "--output", str(out)]) == 0
+    assert capsys.readouterr().err == (
+        f"warning: run {OLD_RUN} has no completion record: targets may be missing\n")
+    assert run_status(out) == ["unknown"]
+    assert len(json.loads(out.read_text())["components"]) == 1
+    assert db.read_bytes() == before

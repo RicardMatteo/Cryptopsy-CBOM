@@ -20,6 +20,7 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
              progress: Callable[[int, int, Target, int], None] | None = None) -> ScanSummary:
     for target in targets:
         ctx.guard.check(target)
+    store.plan_targets(run_id, [target.uri for target in targets])
     total = failed = 0
     for index, target in enumerate(targets, 1):
         pacer.wait()
@@ -42,6 +43,10 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
                 total += 1
                 failed += 1
                 target_failed += 1
+        # Only reached when every collector is done: an interrupted target stays incomplete.
+        store.complete_target(run_id, target.uri, ctx.now())
         if progress is not None:
             progress(index, len(targets), target, target_failed)
+    if targets:
+        store.finish_run(run_id, ctx.now())
     return ScanSummary(observations=total, undetermined=failed)
