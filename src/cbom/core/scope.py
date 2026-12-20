@@ -34,8 +34,8 @@ class TargetsFile:
 
 
 class TargetsFileError(ValueError):
-    def __init__(self, line_no: int, message: str):
-        super().__init__(f"line {line_no}: {message}")
+    def __init__(self, line_no: int | None, message: str):
+        super().__init__(message if line_no is None else f"line {line_no}: {message}")
         self.line_no = line_no
 
 
@@ -71,7 +71,7 @@ def parse_targets_file(text: str, *, kinds: Mapping[str, bool]) -> TargetsFile:
         if domain not in scope:
             scope.append(domain)
     if not scope:
-        raise TargetsFileError(0, "no scope line")
+        raise TargetsFileError(None, "no scope line")
 
     targets: list[Target] = []
     for line_no, parts in _lines(text):

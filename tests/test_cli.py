@@ -175,3 +175,8 @@ def test_scan_reports_progress_per_target_on_stderr(tmp_path, leaf, capsys):
     assert lines[0].startswith("[1/2] ") and lines[0].endswith(f":{srv.port} ok")
     assert lines[1].endswith(" 1 undetermined") and lines[1].startswith("[2/2] ")
     assert "[" not in captured.out
+
+
+def test_scan_without_scope_line_reports_no_line_number(tmp_path, capsys):
+    assert scan(tmp_path, "tls localhost:443\n") == 2
+    assert capsys.readouterr().err.strip() == "targets.txt: no scope line"

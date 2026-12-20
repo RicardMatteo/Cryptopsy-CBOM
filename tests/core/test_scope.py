@@ -37,8 +37,9 @@ def test_bad_line_reports_its_number(line, message):
     assert err.value.line_no == 3
 
 def test_file_without_scope_is_rejected():
-    with pytest.raises(TargetsFileError, match="no scope"):
+    with pytest.raises(TargetsFileError) as err:
         parse_targets_file("tls www.example.com:443\n", kinds=KINDS)
+    assert str(err.value) == "no scope line" and err.value.line_no is None
 
 def test_in_scope_is_label_based():
     assert in_scope("a.b.example.com", ["example.com"])
