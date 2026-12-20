@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import http.client
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from cbom.core.scope import is_valid_host
 
 MAX_POLICY_BYTES = 65536
+_CHUNK = 4096
+DEADLINE_FACTOR = 3
 _MODES = {"enforce", "testing", "none"}
 
 
@@ -62,15 +66,25 @@ def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
     return MtaStsPolicy(mode=mode, mx=tuple(mx), max_age=max_age)
 
 
-def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
+def fetch_mta_sts_policy(domain: str, timeout_s: float,
+                         clock: Callable[[], float] = time.monotonic) -> str:
     if not is_valid_host(domain):
         raise PolicyFetchError("invalid domain")
     url = f"https://mta-sts.{domain}/.well-known/mta-sts.txt"
+    budget = timeout_s * DEADLINE_FACTOR
+    deadline = clock() + budget
     try:
         with _OPENER.open(url, timeout=timeout_s) as resp:
             if resp.status != 200:
                 raise PolicyFetchError(f"HTTP {resp.status}")
-            body = resp.read(MAX_POLICY_BYTES + 1)
+            body = b""
+            while len(body) <= MAX_POLICY_BYTES:
+                chunk = resp.read(min(_CHUNK, MAX_POLICY_BYTES + 1 - len(body)))
+                if not chunk:
+                    break
+                body += chunk
+                if clock() > deadline:
+                    raise PolicyFetchError(f"policy fetch exceeded {budget:g} s")
     except urllib.error.HTTPError as exc:
         exc.close()
         raise PolicyFetchError(f"HTTP {exc.code}") from exc

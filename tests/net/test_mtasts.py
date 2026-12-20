@@ -97,3 +97,21 @@ def test_invalid_domain_is_rejected_without_opening(monkeypatch, domain):
     with pytest.raises(PolicyFetchError, match="invalid domain"):
         fetch_mta_sts_policy(domain, 5.0)
     assert opener.calls == []
+
+
+class DripResponse(FakeResponse):
+    """Hands out one byte per read, as a slow-drip server would."""
+    def read(self, n=-1):
+        return super().read(1)
+
+
+def test_overall_deadline_stops_a_slow_drip(monkeypatch):
+    monkeypatch.setattr(mtasts, "_OPENER", FakeOpener(DripResponse(b"a" * 100)))
+    ticks = iter(range(0, 1000, 4))
+    with pytest.raises(PolicyFetchError, match="policy fetch exceeded 15 s"):
+        fetch_mta_sts_policy("example.com", 5.0, clock=lambda: float(next(ticks)))
+
+
+def test_fast_fetch_is_within_the_deadline(monkeypatch):
+    monkeypatch.setattr(mtasts, "_OPENER", FakeOpener(FakeResponse(POLICY.encode())))
+    assert fetch_mta_sts_policy("example.com", 5.0, clock=lambda: 0.0) == POLICY
