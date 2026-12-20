@@ -77,15 +77,20 @@ def _mail_policy(obs: Observation) -> list[Component]:
 _CN = re.compile(r"(?:^|,)CN=((?:\\.|[^,\\])*)")
 
 
-def _common_name(subject: str) -> str:
+def _cn_of(subject: str) -> str | None:
+    """Unescaped CN of a subject string, None when it has none."""
     match = _CN.search(subject)
-    return re.sub(r"\\(.)", r"\1", match.group(1)) if match else subject
+    return re.sub(r"\\(.)", r"\1", match.group(1)) if match else None
+
+
+def _common_name(subject: str) -> str:
+    cn = _cn_of(subject)
+    return subject if cn is None else cn
 
 
 def _key_label(owner: Observation) -> str:
     """Suffix telling public keys of the same type apart: CN of the cert carrying it, else a fingerprint prefix."""
-    match = _CN.search(owner.attributes["subject"])
-    cn = re.sub(r"\\(.)", r"\1", match.group(1)) if match else ""
+    cn = _cn_of(owner.attributes["subject"])
     return cn or f"key {owner.attributes['public_key']['spki_sha256'][:8]}"
 
 

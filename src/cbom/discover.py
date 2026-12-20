@@ -66,8 +66,8 @@ def _closest_domain(name: str, scope: Sequence[str]) -> str | None:
 WILDCARD_SUFFIX = ", same address as wildcard"
 
 
-def _shares_wildcard(resolver: Resolver, name: str, scope: Sequence[str],
-                     probes: dict[str, frozenset[str] | None], answered: tuple[bool, frozenset[str], str | None]) -> bool:
+def _shares_wildcard(name: str, scope: Sequence[str], probes: dict[str, frozenset[str] | None],
+                     answered: tuple[bool, frozenset[str], str | None]) -> bool:
     domain = _closest_domain(name, scope)
     wildcard = probes.get(domain) if domain else None
     _, addresses, error = answered
@@ -135,7 +135,7 @@ def discover(
                 if not answered[0]:
                     add(Candidate("tls", name, 443, origin, False, "does not resolve"))
                     continue
-                if _shares_wildcard(resolver, name, scope, probes, answered):
+                if _shares_wildcard(name, scope, probes, answered):
                     origin += WILDCARD_SUFFIX
                 add(Candidate("tls", name, 443, origin, True))
         policy_host = f"mta-sts.{domain}"
@@ -143,7 +143,7 @@ def discover(
             answered = _lookup(resolver, policy_host)
             if answered[0]:
                 sts_origin = f"MTA-STS {domain}"
-                if _shares_wildcard(resolver, policy_host, scope, probes, answered):
+                if _shares_wildcard(policy_host, scope, probes, answered):
                     sts_origin += WILDCARD_SUFFIX
                 add(Candidate("tls", policy_host, 443, sts_origin, True))
         for candidate in _service_candidates(resolver, domain, scope, "MX", domain, "smtp", 25, "MX"):
