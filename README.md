@@ -16,6 +16,8 @@ Ce que l'outil ne fait pas : pas de score de risque, pas de rapport, pas d'analy
 
 Résolution des noms : pour toute connexion active (TLS, STARTTLS, politique MTA-STS), seul le nom absolu (`www.example.com.`) est résolu, une fois, puis l'outil ne se connecte qu'aux adresses obtenues. Si la première ne répond pas à la connexion (refus, délai dépassé), le scan TLS essaie les suivantes, trois au plus, chacune avec le délai `--timeout` ; une seule est inventoriée, notée dans `cbom:tls:address`. Si aucune ne répond, la raison cite les adresses essayées. Les domaines `search` de `/etc/resolv.conf` ne sont donc jamais appliqués : un nom approuvé mais mort donne `DNS resolution failed`, jamais une connexion à un autre hôte. Conséquence pour `/etc/hosts` : c'est le résolveur du système qui décide. systemd-resolved en tient compte, mais la glibc seule (`hosts: files dns`) n'y trouve pas un nom absolu. Ne pas compter dessus pour rediriger une cible. `localhost` désigne toujours la boucle locale.
 
+Proxy : seule la recherche crt.sh de `discover` utilise le proxy de l'environnement (`https_proxy`, `no_proxy`) ; c'est alors lui qui résout `crt.sh`. Sans proxy, `crt.sh` est aussi résolu par son nom absolu. Les connexions vers les cibles ne passent jamais par un proxy.
+
 ## Installation
 
 ```

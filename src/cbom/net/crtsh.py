@@ -2,6 +2,7 @@
 import http.client
 import json
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -11,6 +12,7 @@ from urllib.parse import quote
 
 from cbom import __version__
 from cbom.core.scope import in_scope, normalize_host
+from cbom.net.resolve import resolve_absolute
 
 
 @dataclass(frozen=True)
@@ -23,10 +25,37 @@ class HttpResponse:
 HttpGet = Callable[[str, float], HttpResponse]
 
 
+class _AbsoluteNameConnection(http.client.HTTPSConnection):
+    """Without a proxy, connects to the addresses of the absolute name; SNI, certificate and Host keep the name.
+    With one, the proxy is found as the system does (it may be a short intranet name) and resolves crt.sh itself."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = self._open
+
+    def _open(self, address, timeout, source_address=None) -> socket.socket:
+        host, port = address
+        if self._tunnel_host is not None:  # `host` is then the proxy
+            return socket.create_connection(address, timeout, source_address)
+        error: OSError | None = None
+        for ip in resolve_absolute(host):
+            try:
+                return socket.create_connection((ip, port), timeout, source_address)
+            except OSError as exc:
+                error = exc
+        raise error or OSError("no address")
+
+
+class _AbsoluteNameHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_AbsoluteNameConnection, req)
+
+
 def urllib_get(url: str, timeout_s: float) -> HttpResponse:
     request = urllib.request.Request(url, headers={"User-Agent": f"cbom/{__version__}"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        # Proxies of the environment (https_proxy, no_proxy) are honoured: crt.sh is not a client host.
+        with urllib.request.build_opener(_AbsoluteNameHandler).open(request, timeout=timeout_s) as response:
             return HttpResponse(response.status, response.read())
     except urllib.error.HTTPError as exc:
         return HttpResponse(exc.code, error=str(exc))
