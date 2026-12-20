@@ -68,7 +68,7 @@ def test_invalid_policy_is_rejected(text):
 
 def test_fetch_goes_to_the_absolute_name_and_keeps_the_original_one(policy_host):
     with policy_host(response(POLICY.encode())) as srv:
-        assert fetch_mta_sts_policy("example.com", 5.0) == POLICY
+        assert fetch_mta_sts_policy("example.com", 5.0).text == POLICY
     assert srv.resolver.names == [HOST + "."]
     assert srv.server_names == [HOST]
     lines = srv.requests[0].decode().split("\r\n")
@@ -105,7 +105,7 @@ def test_untrusted_certificate_is_refused(policy_host, monkeypatch):
 
 def test_next_address_is_tried_when_the_first_refuses(policy_host):
     with policy_host(response(POLICY.encode()), table={HOST + ".": ["127.0.0.2", "127.0.0.1"]}) as srv:
-        assert fetch_mta_sts_policy("example.com", 5.0) == POLICY  # served on 127.0.0.1 only
+        assert fetch_mta_sts_policy("example.com", 5.0).text == POLICY  # served on 127.0.0.1 only
     assert srv.connections == 1
 
 
@@ -135,13 +135,13 @@ def test_bad_answers_raise_policy_fetch_error(policy_host, answer, message):
 
 def test_body_at_the_limit_is_accepted(policy_host):
     with policy_host(response(b"a" * mtasts.MAX_POLICY_BYTES)):
-        assert len(fetch_mta_sts_policy("example.com", 5.0)) == mtasts.MAX_POLICY_BYTES
+        assert len(fetch_mta_sts_policy("example.com", 5.0).text) == mtasts.MAX_POLICY_BYTES
 
 
 def test_chunked_body_is_read_whole(policy_host):
     chunks = b"".join(b"1\r\n" + bytes([c]) + b"\r\n" for c in POLICY.encode()) + b"0\r\n\r\n"
     with policy_host(response(chunks, length=None, extra="Transfer-Encoding: chunked\r\n")):
-        assert fetch_mta_sts_policy("example.com", 5.0) == POLICY
+        assert fetch_mta_sts_policy("example.com", 5.0).text == POLICY
 
 
 def test_redirects_are_refused(policy_host):                           # Review Focus 4
@@ -155,7 +155,7 @@ def test_environment_proxies_are_ignored(policy_host, monkeypatch):
     for name in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://proxy.invalid:3128")
     with policy_host(response(POLICY.encode())) as srv:
-        assert fetch_mta_sts_policy("example.com", 5.0) == POLICY
+        assert fetch_mta_sts_policy("example.com", 5.0).text == POLICY
     assert srv.resolver.names == [HOST + "."]
 
 
@@ -257,10 +257,21 @@ def test_policy_without_a_valid_max_age_is_rejected(max_age):          # mandato
         parse_mta_sts_policy("version: STSv1\nmode: enforce\nmx: a.example.com\n" + max_age)
 
 
+@pytest.mark.parametrize("answer,framed", [
+    (response(POLICY.encode()), True),
+    (response(b"%x\r\n%s\r\n0\r\n\r\n" % (len(POLICY), POLICY.encode()), length=None,
+              extra="Transfer-Encoding: chunked\r\n"), True),
+    (response(POLICY.encode(), length=None), False)])
+def test_only_a_length_or_chunks_prove_the_policy_complete(policy_host, answer, framed):
+    with policy_host(answer):
+        fetched = fetch_mta_sts_policy("example.com", 5.0)
+    assert fetched.text == POLICY and fetched.framed is framed
+
+
 def test_unframed_body_cut_before_max_age_is_no_policy(policy_host):
     whole, cut = POLICY.encode(), POLICY.encode()[:POLICY.index("mx: mailsec")]
     with policy_host(response(whole, length=None)):
-        assert parse_mta_sts_policy(fetch_mta_sts_policy("example.com", 5.0)).max_age == 604800
+        assert parse_mta_sts_policy(fetch_mta_sts_policy("example.com", 5.0).text).max_age == 604800
     with policy_host(response(cut, length=None)):
         with pytest.raises(ValueError, match="missing or invalid max_age"):
-            parse_mta_sts_policy(fetch_mta_sts_policy("example.com", 5.0))
+            parse_mta_sts_policy(fetch_mta_sts_policy("example.com", 5.0).text)

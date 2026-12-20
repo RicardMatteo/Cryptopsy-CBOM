@@ -27,6 +27,12 @@ class MtaStsPolicy:
     max_age: int
 
 
+@dataclass(frozen=True)
+class FetchedPolicy:
+    text: str
+    framed: bool  # False: neither Content-Length nor chunks, so a cut answer looks like a whole one
+
+
 class PolicyFetchError(Exception):
     pass
 
@@ -129,7 +135,7 @@ def _read_body(resp: http.client.HTTPResponse) -> bytes:
     return body
 
 
-def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
+def fetch_mta_sts_policy(domain: str, timeout_s: float) -> FetchedPolicy:
     """Policy text of an approved domain. `timeout_s` bounds each network operation and
     DEADLINE_FACTOR times that the whole exchange. The system resolver cannot be interrupted:
     it keeps its own time limit, and what it used is deducted from the deadline."""
@@ -144,6 +150,7 @@ def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
         with conn.getresponse() as resp:
             if resp.status != 200:
                 raise PolicyFetchError(f"HTTP {resp.status}")
+            framed = resp.chunked or resp.length is not None  # before reading, which changes `length`
             body = _read_body(resp)
     except NameResolutionError as exc:
         raise PolicyFetchError(f"DNS resolution failed: {exc}") from exc
@@ -160,6 +167,6 @@ def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
     if len(body) > MAX_POLICY_BYTES:
         raise PolicyFetchError("policy larger than 64 KiB")
     try:
-        return body.decode("utf-8")
+        return FetchedPolicy(body.decode("utf-8"), framed)
     except UnicodeDecodeError as exc:
         raise PolicyFetchError("policy is not valid UTF-8") from exc

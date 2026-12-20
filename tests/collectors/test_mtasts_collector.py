@@ -3,7 +3,7 @@ from cbom.collectors.mtasts import MtaStsCollector
 from cbom.core.model import AssetKind, Method
 from cbom.core.scope import OutOfScopeError, Target
 from cbom.net.dns import DnsAnswer, DnsStatus
-from cbom.net.mtasts import PolicyFetchError
+from cbom.net.mtasts import FetchedPolicy, PolicyFetchError
 from helpers.factories import make_ctx
 from helpers.fakes import FakeResolver, ok
 
@@ -14,11 +14,11 @@ RECORDS = {("_mta-sts.example.com", "TXT"): ok("v=STSv1; id=20261210"),
            ("_smtp._tls.example.com", "TXT"): ok("v=TLSRPTv1; rua=mailto:tls@example.com")}
 
 
-def collect(table, approved=(DOMAIN, POLICY_HOST), fetch=lambda domain: POLICY):
+def collect(table, approved=(DOMAIN, POLICY_HOST), fetch=lambda domain: POLICY, framed=True):
     calls = []
     def fake_fetch(domain, timeout_s):
         calls.append((domain, timeout_s))
-        return fetch(domain)
+        return FetchedPolicy(fetch(domain), framed)
     obs = MtaStsCollector(FakeResolver(table), fake_fetch).collect(DOMAIN, make_ctx(approved))
     return {o.key: o for o in obs}, calls
 
@@ -78,6 +78,16 @@ def test_policy_without_max_age_leaves_mode_undetermined():            # possibl
     assert sts.partial_gaps == ("mtasts:mode: invalid policy: missing or invalid max_age",)
 
 
+def test_unframed_policy_is_kept_but_may_be_truncated():
+    obs, _ = collect(RECORDS, framed=False)
+    sts = obs["mta-sts:example.com"]
+    assert sts.attributes["sts_policy"]["mode"] == "testing"
+    assert sts.partial_gaps == ("mtasts:policy: policy may be truncated",)
+    obs, _ = collect(RECORDS, fetch=lambda domain: "version: STSv1\nmode: enforce\n", framed=False)
+    assert obs["mta-sts:example.com"].partial_gaps == (
+        "mtasts:mode: invalid policy: missing or invalid max_age", "mtasts:policy: policy may be truncated")
+
+
 def test_dns_error_is_undetermined():
     obs, calls = collect({("_mta-sts.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out")})
     assert calls == []
@@ -98,7 +108,7 @@ def test_declared_domain_is_normalized_before_fetch():
     calls = []
     def fake_fetch(domain, timeout_s):
         calls.append(domain)
-        return POLICY
+        return FetchedPolicy(POLICY, True)
     obs = {o.key: o for o in MtaStsCollector(FakeResolver(RECORDS), fake_fetch)
            .collect(declared, make_ctx([declared, POLICY_HOST]))}
     assert calls == ["example.com"]

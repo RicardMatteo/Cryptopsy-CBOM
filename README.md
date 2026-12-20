@@ -103,7 +103,7 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:status` | `determined` ou `undetermined` |
 | `cbom:undetermined_reason` | pourquoi on n'a pas pu conclure (présent si undetermined) |
 | `cbom:undetermined_detail` | message technique brut de l'outil de scan, quand il existe (absent des bases antérieures) |
-| `cbom:partial_gap` | sur un composant `determined` : information manquante et sa raison, par exemple `mtasts:mode: policy fetch failed: HTTP 404`. Absent des bases antérieures, où seule la valeur `undetermined` de la propriété concernée (`cbom:mtasts:mode`, `cbom:dnssec:ds_status`, `cbom:dane:dnssec`) signale le manque |
+| `cbom:partial_gap` | sur un composant `determined` : information manquante et sa raison, par exemple `mtasts:mode: policy fetch failed: HTTP 404`, ou `mtasts:policy: policy may be truncated` quand le serveur n'annonce pas la taille de la politique (des lignes `mx` peuvent manquer). Absent des bases antérieures, où seule la valeur `undetermined` de la propriété concernée (`cbom:mtasts:mode`, `cbom:dnssec:ds_status`, `cbom:dane:dnssec`) signale le manque |
 | `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
 | `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`). `not-scanned` : cible prévue mais non terminée avant l'interruption du scan (nom : l'uri) ; sans provenance, puisque rien n'a été conclu. Une cible interrompue à mi-chemin garde aussi ses observations |
 | `cbom:tls:address` | sur les versions TLS : adresse IP réellement inventoriée. Les autres adresses du même nom ne le sont pas. Absent des bases antérieures |

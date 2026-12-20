@@ -11,6 +11,7 @@ import cbom.cli as cbom_cli
 from cbom.cli import main
 from cbom.export.validate import validate_cbom
 from cbom.net.dns import DnsAnswer, DnsStatus
+from cbom.net.mtasts import FetchedPolicy
 from helpers.certs import make_leaf_pem
 from helpers.dnsdata import DS, KEY_B64, KSK, SOA, TLSA_HASH, ZSK
 from helpers.exportdoc import component, props
@@ -49,7 +50,7 @@ def offline(monkeypatch):
     monkeypatch.setattr("cbom.cli.DnsPythonResolver", lambda **kw: FakeResolver(TABLE))
     def fetch(domain, timeout_s):
         fetched.append(domain)
-        return POLICY
+        return FetchedPolicy(POLICY, framed=True)
     monkeypatch.setattr("cbom.cli.fetch_mta_sts_policy", fetch)
     SystemResolver(monkeypatch, {})  # only localhost resolves: never leave 127.0.0.1
     scopes = []
