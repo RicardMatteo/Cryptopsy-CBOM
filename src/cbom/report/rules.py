@@ -1,0 +1,126 @@
+"""The judgements of the report: one rule, one level, one action, at least one published source."""
+from dataclasses import dataclass
+from enum import StrEnum
+
+RULES_VERSION = "2026-12-20"
+
+
+class Level(StrEnum):
+    HIGH = "Élevé"
+    MEDIUM = "Moyen"
+    INFO = "Information"
+
+
+@dataclass(frozen=True)
+class Source:
+    label: str
+    reference: str  # the rule or section inside the document
+    url: str
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    level: Level
+    title: str
+    why: str
+    action: str
+    sources: tuple[Source, ...]
+
+
+def _anssi_tls(reference: str) -> Source:
+    return Source("ANSSI, Recommandations de sécurité relatives à TLS, v1.2 (26/03/2020)", reference,
+                  "https://messervices.cyber.gouv.fr/documents-guides/"
+                  "anssi-guide-recommandations_de_securite_relatives_a_tls-v1.2.pdf")
+
+
+def _anssi_crypto(reference: str) -> Source:
+    return Source("ANSSI-PG-083, Règles et recommandations concernant le choix et le dimensionnement "
+                  "des mécanismes cryptographiques, v3.00 (20/03/2026)", reference,
+                  "https://messervices.cyber.gouv.fr/documents-guides/anssi-guide-mecanismes-crypto-3.00.pdf")
+
+
+def _rfc(number: int, reference: str) -> Source:
+    return Source(f"RFC {number}", reference, f"https://www.rfc-editor.org/rfc/rfc{number}")
+
+
+_NIST_52 = Source("NIST SP 800-52r2", "§3.1",
+                  "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-52r2.pdf")
+_FIPS_203 = Source("NIST FIPS 203", "ML-KEM", "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf")
+
+# Display order: by level, then as listed.
+RULES: tuple[Rule, ...] = (
+    Rule("tls-ssl", Level.HIGH, "SSL 2.0 ou SSL 3.0 encore accepté",
+         "Ces versions ont des failles connues qui permettent à un attaquant placé sur le réseau de lire "
+         "ou de modifier les échanges. Elles sont à proscrire, même pour d'anciens clients.",
+         "Désactivez SSL 2.0 et SSL 3.0 sur les services listés.",
+         (_anssi_tls("R4"), _NIST_52)),
+    Rule("cert-expired", Level.HIGH, "Certificat expiré",
+         "La date de fin de validité était dépassée au moment du scan. Les navigateurs et les applications "
+         "qui vérifient le certificat refusent la connexion ou affichent une alerte.",
+         "Renouvelez le certificat, installez-le sur chaque service listé, puis automatisez le renouvellement.",
+         (_rfc(5280, "§4.1.2.5"),)),
+    Rule("rsa-short", Level.HIGH, "Clé RSA de moins de 2048 bits",
+         "Une clé trop courte peut être retrouvée par calcul. Un attaquant pourrait alors se faire passer pour "
+         "le service, signer des courriels en votre nom ou falsifier des réponses DNS, selon l'usage de la clé.",
+         "Remplacez la clé par une clé RSA d'au moins 3072 bits ou, si l'usage le permet, par une clé à courbe "
+         "elliptique de 256 bits ; pour DKIM, 2048 bits au minimum.",
+         (_anssi_crypto("RègleFactorisation.1"), _anssi_tls("R26"), _rfc(8301, "§3.2 (DKIM)"))),
+    Rule("cert-weak-hash", Level.HIGH, "Certificat signé avec SHA-1 ou MD5",
+         "Des collisions ont été réalisées en pratique sur ces deux fonctions de hachage. Un attaquant pourrait "
+         "s'en servir pour fabriquer un faux certificat portant une signature valable.",
+         "Demandez un nouveau certificat signé avec SHA-256 ou plus, et remplacez aussi les certificats "
+         "intermédiaires concernés.",
+         (_anssi_tls("R24"), _anssi_crypto("RègleHachage.1 et RègleHachage.2"))),
+    Rule("tls-old", Level.MEDIUM, "TLS 1.0 ou TLS 1.1 encore accepté",
+         "Ces versions reposent sur des fonctions cryptographiques dépassées (MD5 et SHA-1). Les garder expose "
+         "les clients anciens ou mal configurés à une connexion moins bien protégée.",
+         "Désactivez TLS 1.0 et TLS 1.1 après avoir vérifié dans les journaux qu'aucun client utile n'en dépend.",
+         (_anssi_tls("R4"),)),
+    Rule("cert-expiring", Level.MEDIUM, "Certificat expirant dans les 30 jours",
+         "Sans renouvellement, les connexions seront refusées ou signalées comme non sûres dès la date indiquée. "
+         "Si le renouvellement est automatique, cette échéance peut être normale.",
+         "Vérifiez que le renouvellement automatique fonctionne ; sinon, renouvelez le certificat avant la date "
+         "indiquée.",
+         (_rfc(5280, "§4.1.2.5"),)),
+    Rule("tls-no-pfs", Level.MEDIUM, "Suites TLS sans confidentialité persistante",
+         "Ces suites n'utilisent pas d'échange de clés ECDHE ou DHE, celui qui protège les échanges passés. Avec "
+         "un échange RSA, quiconque obtient un jour la clé du serveur peut déchiffrer le trafic déjà enregistré.",
+         "Retirez les suites listées et ne gardez que des suites ECDHE ou, à défaut, DHE.",
+         (_anssi_tls("R6"),)),
+    Rule("dmarc-weak", Level.MEDIUM, "DMARC absent ou limité à l'observation",
+         "Sans règle DMARC, ou avec « p=none », rien ne demande aux messageries de bloquer les courriels qui "
+         "usurpent votre domaine. Si l'enregistrement est absent, un domaine parent non vérifié par ce scan peut "
+         "toutefois en fournir un.",
+         "Publiez un enregistrement DMARC avec « p=none » et une adresse de rapports, corrigez les envois "
+         "légitimes signalés, puis passez à « p=quarantine » ou « p=reject ».",
+         (_rfc(9989, "§4.10.1 et §5.1.7"),)),
+    Rule("tlsa-unsigned", Level.MEDIUM, "Enregistrement DANE publié sans DNSSEC valide",
+         "Un enregistrement TLSA n'a de valeur que si sa zone est signée et rattachée à sa zone parente. "
+         "Ici, les clients l'ignorent : la protection attendue n'existe pas.",
+         "Signez la zone avec DNSSEC et publiez l'enregistrement DS chez le parent, ou retirez les "
+         "enregistrements TLSA.",
+         (_rfc(7672, "§2.1 et §2.2"),)),
+    Rule("dnssec-no-ds", Level.MEDIUM, "DNSSEC activé sans enregistrement DS chez le parent",
+         "La zone publie des clés DNSSEC, mais la zone parente ne les référence pas. Les résolveurs ne peuvent "
+         "donc pas vérifier les réponses, et DNSSEC n'apporte en pratique aucune protection.",
+         "Transmettez l'enregistrement DS à votre bureau d'enregistrement ou au gestionnaire de la zone parente.",
+         (_rfc(4035, "§2.4 et §5.2"),)),
+    Rule("rsa-2030", Level.INFO, "Clé RSA à remplacer avant 2031",
+         "Les clés RSA de 2048 à 3071 bits restent admises jusqu'à la fin de 2030. À partir de 2031, l'ANSSI "
+         "demande au moins 3072 bits.",
+         "Prévoyez des clés RSA d'au moins 3072 bits ou des clés à courbe elliptique lors des prochains "
+         "renouvellements.",
+         (_anssi_crypto("RègleFactorisation.2"),)),
+    Rule("tls-no-13", Level.INFO, "TLS 1.3 non proposé",
+         "TLS 1.3 est la version la plus sûre du protocole et celle que l'ANSSI demande de privilégier. "
+         "TLS 1.2 reste acceptable s'il est bien configuré.",
+         "Activez TLS 1.3 en conservant TLS 1.2 pour les clients qui en ont besoin.",
+         (_anssi_tls("R3"),)),
+    Rule("pqc-none", Level.INFO, "Aucun échange de clés post-quantique",
+         "Un attaquant peut enregistrer le trafic aujourd'hui et le déchiffrer plus tard avec un ordinateur "
+         "quantique. Cela compte surtout pour les données qui doivent rester confidentielles longtemps.",
+         "Planifiez l'activation d'un échange de clés hybride, par exemple X25519MLKEM768, en commençant par "
+         "les services qui transportent les données les plus sensibles.",
+         (_anssi_crypto("RecoSécuLongTerme"), _FIPS_203)),
+)
