@@ -109,23 +109,21 @@ class DkimCollector:
                 if tags is not None:
                     if txt == wildcard:
                         wildcarded = True
-                        break
+                        continue
                     out.append(self._key(target, ctx, domain, selector, txt, tags,
                                          answer.canonical_name))
                     break
         if out and not wildcarded:
             return out
-        if wildcarded:
-            gap = undetermined(AssetKind.DKIM_KEY, f"dkim:{domain}:unknown-selectors", target.uri, SOURCE,
-                               "wildcard DKIM record: selectors cannot be confirmed", ctx.now())
-            return [*out, gap]
-        reason = f"no DKIM key at known selectors (probed: {', '.join(selectors)})"
+        reason = ("wildcard DKIM record: selectors cannot be confirmed" if wildcarded
+                  else f"no DKIM key at known selectors (probed: {', '.join(selectors)})")
         if errored:
             reason += f"; DNS errors on: {', '.join(errored)}"
         if mx.status is DnsStatus.ERROR:
             reason += f"; MX lookup failed: {mx.error}"
-        return [undetermined(AssetKind.DKIM_KEY, f"dkim:{domain}:unknown-selectors",
-                             target.uri, SOURCE, reason, ctx.now())]
+        gap = undetermined(AssetKind.DKIM_KEY, f"dkim:{domain}:unknown-selectors",
+                           target.uri, SOURCE, reason, ctx.now())
+        return [*out, gap]
 
     def _key(self, target, ctx, domain, selector, record, tags, cname) -> Observation:
         k = tags.get("k", "rsa").lower()

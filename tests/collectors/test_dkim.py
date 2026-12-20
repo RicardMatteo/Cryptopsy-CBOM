@@ -155,3 +155,22 @@ def test_default_probe_label_is_random():
     from cbom.collectors.dkim import _default_probe_label
     a, b = _default_probe_label(), _default_probe_label()
     assert a != b and a.startswith("cbom-probe-") and len(a) == len("cbom-probe-") + 16
+
+
+def test_wildcard_gap_keeps_dns_error_and_mx_details():
+    record = f"v=DKIM1; k=rsa; p={RSA_P}"
+    table = {(f"{s}._domainkey.example.com", "TXT"): ok(record) for s in [PROBE, *GENERIC_SELECTORS]}
+    table[("k1._domainkey.example.com", "TXT")] = DnsAnswer(DnsStatus.ERROR, error="timed out")
+    table[("example.com", "MX")] = DnsAnswer(DnsStatus.ERROR, error="SERVFAIL")
+    (gap,) = collect(table).values()
+    assert gap.attributes["reason"] == ("wildcard DKIM record: selectors cannot be confirmed"
+                                        "; DNS errors on: k1; MX lookup failed: SERVFAIL")
+
+
+def test_extra_records_after_the_wildcard_one_are_still_examined():
+    wild = f"v=DKIM1; k=rsa; p={RSA_P}"
+    own = f"v=DKIM1; k=ed25519; p={ED_P}"
+    table = {(f"{s}._domainkey.example.com", "TXT"): ok(wild) for s in [PROBE, *GENERIC_SELECTORS]}
+    table[("mail._domainkey.example.com", "TXT")] = ok(wild, own)
+    found = collect(table)
+    assert found["dkim:example.com:mail"].attributes["record"] == own
