@@ -1,0 +1,131 @@
+# cbom
+
+Inventaire cryptographique « boîte noire » d'un périmètre (domaines, services TLS, messagerie), exporté en CBOM CycloneDX 1.6.
+
+## Ce que fait l'outil
+
+- Couche 1 : certificats et clés publiques, versions TLS, suites de chiffrement, groupes d'échange de clés, services SMTP/IMAP (STARTTLS), politique mail (SPF, DMARC).
+- Couche 1.1 : groupes d'échange post-quantiques (ML-KEM hybride ou pur), DNSSEC, clés DKIM, DANE (TLSA), MTA-STS et TLS-RPT.
+- Chaque information porte sa provenance. Ce qui n'a pas pu être déterminé est écrit explicitement « undetermined », jamais présenté comme une absence.
+
+Ce que l'outil ne fait pas : pas de score de risque, pas de rapport, pas d'analyse de conformité. SSH, JavaScript et applications mobiles ne sont pas couverts (reportés).
+
+## Avertissement légal
+
+`scan` envoie du trafic actif vers les cibles (connexions TLS, requêtes DNS, récupération de la politique MTA-STS). Ne le lancer que sur un périmètre couvert par une autorisation écrite du client. `discover` est passif : requêtes DNS et recherche dans les journaux Certificate Transparency (crt.sh), aucune connexion aux serveurs du client. Le scan refuse toute cible absente du fichier de cibles validé.
+
+## Installation
+
+```
+python3 -m venv .venv
+.venv/bin/pip install -c requirements.lock -e '.[dev]'
+```
+
+Python 3.11 ou plus. OpenSSL 3.5 ou plus est nécessaire pour détecter les groupes hybrides ML-KEM (`python -c "import ssl; print(ssl.OPENSSL_VERSION)"`). Avec une version plus ancienne, ces groupes ne seront pas vus. Les versions testées sont notées en tête de `requirements.lock`.
+
+## Utilisation
+
+Les commandes ci-dessous supposent `.venv/bin/cbom` dans le PATH (ou activer le venv).
+
+### 1. Découverte
+
+```
+cbom discover example.com --output targets.txt
+```
+
+Plusieurs domaines possibles. Options : `--no-subdomains` (pas de recherche crt.sh), `--force` (écraser le fichier existant). Les avertissements (crt.sh injoignable, par exemple) sont affichés sur stderr et repris en commentaire dans le fichier.
+
+### 2. Relecture du fichier de cibles
+
+Seules les lignes non commentées sont scannées. Retirer ou commenter ce qui n'est pas autorisé.
+
+```
+# cbom targets generated 2026-01-01T09:00:00+00:00
+scope example.com
+
+dns example.com                # declared
+tls example.com:443            # declared
+tls www.example.com:443        # crt.sh
+tls mta-sts.example.com:443    # MTA-STS example.com
+smtp mx1.example.com:25        # MX example.com
+imap imap.example.com:143      # SRV example.com
+# smtp mx.provider.example:25  # third-party host outside scope (MX example.com)
+```
+
+- `scope <domaine>` : obligatoire, une ou plusieurs lignes. Toute cible hors de ces domaines (ou sous-domaines) fait refuser le fichier.
+- `dns <hôte>` : DNSSEC, DKIM, SPF/DMARC, MTA-STS. Pas de port.
+- `tls <hôte>:<port>`, `smtp <hôte>:<port>`, `imap <hôte>:<port>` : port obligatoire. TLS direct pour `tls`, STARTTLS pour `smtp` et `imap`. DANE est aussi interrogé sur ces cibles.
+- Les MX tiers (hors scope) sont proposés en commentaire : ne pas les décommenter sans autorisation de leur propriétaire, et le fichier serait de toute façon refusé tant qu'ils ne sont pas dans un `scope`.
+- La ligne `tls mta-sts.<domaine>:443` est proposée si ce nom résout. Elle doit être présente (non commentée) pour que la politique MTA-STS soit téléchargée ; sinon le mode MTA-STS est `undetermined` (raison : cible non approuvée).
+- `#` commence un commentaire. Les doublons sont ignorés.
+
+Un fichier invalide donne le numéro de ligne et le code retour 2.
+
+### 3. Scan
+
+```
+cbom scan targets.txt --db client.sqlite --output cbom.json
+```
+
+- `--interval` : secondes entre deux cibles (défaut 2).
+- `--timeout` : délai réseau en secondes (défaut 5).
+- Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`.
+- Sur stdout : `N observations (U undetermined) -> cbom.json`.
+
+Chaque scan est un « run » enregistré dans le fichier SQLite.
+
+### 4. Export sans rescanner
+
+```
+cbom export --db client.sqlite --output cbom.json              # dernier run
+cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
+```
+
+L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM.
+
+Codes retour : 0 succès, 1 erreur d'usage (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible), 2 entrée invalide (domaine invalide, fichier de cibles incorrect ou sans cible, dossier de sortie inexistant).
+
+## Lire le CBOM
+
+Toutes les propriétés ont le préfixe `cbom:`.
+
+| Propriété | Sens |
+|---|---|
+| `cbom:status` | `determined` ou `undetermined` |
+| `cbom:undetermined_reason` | pourquoi on n'a pas pu conclure (présent si undetermined) |
+| `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
+| `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`) |
+| `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |
+| `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
+| `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
+
+Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Les clés publiques sont nommées `EC-384 (CN)` ou, sans CN, `EC-384 (key 1a2b3c4d)`.
+
+Exemples avec jq :
+
+```
+# Tout ce qui est undetermined, avec la raison
+jq -r '.components[] | select(any(.properties[]?; .name=="cbom:status" and .value=="undetermined"))
+  | [.name, (.properties[] | select(.name=="cbom:undetermined_reason") | .value)] | @tsv' cbom.json
+
+# Collecteurs en erreur
+jq -r '.components[] | select(any(.properties[]?; .name=="cbom:asset" and .value=="collector-error")) | .name' cbom.json
+
+# Groupes d'échange de clés post-quantiques
+jq -r '.components[] | select(any(.properties[]?; .name=="cbom:pqc" and .value!="none")) | .name' cbom.json
+
+# État DNSSEC des enregistrements DANE
+jq -r '.components[] | select(any(.properties[]?; .name=="cbom:dane:dnssec")) | [.name, (.properties[] | select(.name=="cbom:dane:dnssec") | .value)] | @tsv' cbom.json
+```
+
+## Confidentialité
+
+Le fichier `.sqlite` contient les données brutes collectées chez le client (chaînes de certificats, enregistrements DNS, réponses des serveurs). Il reste en local, n'est jamais livré et ne se commite pas. Seul le CBOM exporté peut être transmis, après relecture.
+
+## Tests
+
+```
+.venv/bin/pytest
+```
+
+Aucun accès réseau externe : les tests utilisent des serveurs locaux et des résolveurs simulés.
