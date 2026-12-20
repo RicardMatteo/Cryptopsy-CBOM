@@ -22,6 +22,7 @@ from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
 from cbom.collectors.x509 import UnsupportedPublicKeyError, certificate_observation
 from cbom.core.collector import CollectorContext
 from cbom.core.model import AssetKind, Method, Observation, undetermined
+from cbom.core.pacing import ScanSettings
 from cbom.core.scope import Target
 from cbom.net.resolve import NameResolutionError, resolve_absolute
 
@@ -78,6 +79,12 @@ _REASONS_BY_MESSAGE = (
 )
 
 
+# The only failures after which another address of the same name is tried: no answer to the connection.
+_NOT_CONNECTED = {_qualified(cls) for cls in (
+    ConnectionToServerTimedOut, ServerRejectedConnection, ConnectionToServerFailed)}
+MAX_ADDRESSES = 3
+
+
 def _connectivity_reason(raw: str) -> str:
     error_type, sep, message = raw.partition(": ")
     for known_type, fragment, reason in _REASONS_BY_MESSAGE:
@@ -86,11 +93,36 @@ def _connectivity_reason(raw: str) -> str:
     return CONNECTIVITY_REASONS.get(error_type) or f"{error_type.rpartition('.')[2]}{sep}{message}"
 
 
-def connectivity_gap(trace: TracebackException | None, target: Target, observed_at: datetime) -> Observation:
-    raw = "".join(trace.format_exception_only()).strip() if trace else None
-    reason = "no TLS connectivity" if raw is None else _connectivity_reason(raw)
+def _raw_error(trace: TracebackException | None) -> str | None:
+    """Exception type and message. Not the stack: it shows paths of the machine running the scan."""
+    return "".join(trace.format_exception_only()).strip() if trace else None
+
+
+def connectivity_gap(failures: Sequence[tuple[str, TracebackException | None]], target: Target,
+                     observed_at: datetime, *, untried: int = 0) -> Observation:
+    """The service could not be inventoried at any of the addresses tried, given with their errors."""
+    tried: dict[str, list[str]] = {}
+    details = []
+    for address, trace in failures:
+        raw = _raw_error(trace)
+        tried.setdefault("no TLS connectivity" if raw is None else _connectivity_reason(raw), []).append(address)
+        if raw is not None:
+            details.append(raw if len(failures) == 1 else f"{address}: {raw}")
+    reasons = [f"{reason} (tried {', '.join(addresses)})" for reason, addresses in tried.items()]
+    if untried:
+        reasons.append(f"other addresses not tried: {untried}")
     return undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
-                        f"connectivity error: {reason}", observed_at, detail=raw)
+                        f"connectivity error: {'; '.join(reasons)}", observed_at, detail="; ".join(details) or None)
+
+
+def _has_tls(result: ServerScanResult) -> bool:
+    return (result.connectivity_status is not ServerConnectivityStatusEnum.ERROR
+            and result.scan_status is ServerScanStatusEnum.COMPLETED and result.scan_result is not None)
+
+
+def _never_connected(result: ServerScanResult) -> bool:
+    raw = _raw_error(result.connectivity_error_trace)
+    return raw is not None and raw.partition(": ")[0] in _NOT_CONNECTED
 
 
 def _command_error(attempt) -> str:
@@ -143,12 +175,9 @@ def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Ta
     return observations
 
 
-def observations_from_result(result: ServerScanResult, target: Target,
+def observations_from_result(result: ServerScanResult, target: Target, address: str,
                              observed_at: datetime) -> list[Observation]:
     endpoint = f"{target.host}:{target.port}"
-    if (result.connectivity_status is ServerConnectivityStatusEnum.ERROR
-            or result.scan_status is not ServerScanStatusEnum.COMPLETED or result.scan_result is None):
-        return [connectivity_gap(result.connectivity_error_trace, target, observed_at)]
     scan = result.scan_result
     observations: list[Observation] = []
 
@@ -182,6 +211,9 @@ def observations_from_result(result: ServerScanResult, target: Target,
                                            "openssl_name": a.cipher_suite.openssl_name}
                                           for a in accepted],
                         "starttls": starttls}))
+    for observation in observations:
+        if observation.kind is AssetKind.PROTOCOL:  # the only kind that belongs to a single endpoint
+            observation.attributes["address"] = address
     observations.extend(group_observations(scan.supported_groups, target, observed_at))
     return observations
 
@@ -192,12 +224,22 @@ class TlsCollector:
 
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
-        settings = ctx.settings
         try:
-            address = resolve_absolute(target.host)[0]
+            addresses = resolve_absolute(target.host)  # the only lookup: nothing else may be contacted
         except NameResolutionError as exc:
             return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
                                  f"DNS resolution failed: {exc}", ctx.now())]
+        failures = []
+        for address in addresses[:MAX_ADDRESSES]:
+            result = self._scan(target, address, ctx.settings)
+            if _has_tls(result):
+                return observations_from_result(result, target, address, ctx.now())
+            failures.append((address, result.connectivity_error_trace))
+            if not _never_connected(result):
+                break
+        return [connectivity_gap(failures, target, ctx.now(), untried=len(addresses) - len(failures))]
+
+    def _scan(self, target: Target, address: str, settings: ScanSettings) -> ServerScanResult:
         # Given an address, the scanner never resolves the name: every connection goes to that address.
         request = ServerScanRequest(
             server_location=ServerNetworkLocation(target.host, target.port, ip_address=address),
@@ -218,4 +260,4 @@ class TlsCollector:
                               concurrent_server_scans_limit=1)
             scanner.queue_scans([request])
             (result,) = scanner.get_results()
-        return observations_from_result(result, target, ctx.now())
+        return result

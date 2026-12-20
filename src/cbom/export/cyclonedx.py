@@ -164,6 +164,8 @@ def _protocol(obs: Observation) -> list[Component]:
                                for cs in attrs.get("cipher_suites", [])])))
     if attrs.get("starttls"):
         comp.properties.add(_prop("tls:starttls", attrs["starttls"]))
+    if attrs.get("address"):
+        comp.properties.add(_prop("tls:address", attrs["address"]))
     return [comp]
 
 
@@ -292,6 +294,8 @@ def _undetermined(obs: Observation) -> list[Component]:
             protocol_properties=ProtocolProperties(type=ProtocolPropertiesType.UNKNOWN))
     comp = Component(type=ComponentType.CRYPTOGRAPHIC_ASSET, name=obs.key, bom_ref=obs.key,
                      crypto_properties=crypto)
+    if obs.kind is AssetKind.PROTOCOL and obs.attributes.get("address"):
+        comp.properties.add(_prop("tls:address", obs.attributes["address"]))
     if obs.kind is AssetKind.MAIL_POLICY:  # records that contradict each other are the finding
         for record in obs.attributes.get("records", []):
             comp.properties.add(_prop("mail:record", record))

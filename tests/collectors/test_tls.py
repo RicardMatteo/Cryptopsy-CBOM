@@ -1,3 +1,4 @@
+import socket
 import ssl
 from traceback import TracebackException
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ def test_direct_tls_endpoint(leaf):
     assert [p.attributes["version"] for p in protos] == ["TLSv1.2"]
     assert protos[0].key == f"protocol:tls://localhost:{srv.port}:TLSv1.2"
     assert protos[0].attributes == {"endpoint": f"localhost:{srv.port}", "version": "TLSv1.2", "starttls": None,
+        "address": "127.0.0.1",
         "cipher_suites": [{"name": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
                            "openssl_name": "ECDHE-RSA-AES128-GCM-SHA256"}]}
     certs = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
@@ -66,7 +68,7 @@ def test_starttls_endpoint(leaf, kind):
 @pytest.mark.parametrize("mode", ["closed", "silent", "smtp-plain"])
 def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
     def run(port):
-        target = Target("smtp", "localhost", port)
+        target = Target("smtp", "127.0.0.1", port)  # "localhost" would also try ::1
         return target, TlsCollector().collect(target, make_ctx([target], FAST))
     if mode == "closed":
         target, obs = run(free_port())
@@ -78,8 +80,8 @@ def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
     assert obs[0].key == f"service:{target.uri}"
     assert obs[0].attributes["reason"] == "connectivity error: " + {
         "closed": "connection refused or reset by the server", "silent": "STARTTLS negotiation failed",
-        "smtp-plain": "STARTTLS rejected by the server"}[mode]
-    assert obs[0].attributes["detail"].startswith("sslyze.errors.") and f"localhost:{target.port}" in obs[0].attributes["detail"]
+        "smtp-plain": "STARTTLS rejected by the server"}[mode] + " (tried 127.0.0.1)"
+    assert obs[0].attributes["detail"].startswith("sslyze.errors.") and target.uri[7:] in obs[0].attributes["detail"]
 
 
 def test_unresolvable_host_is_undetermined(monkeypatch):
@@ -110,6 +112,53 @@ def test_absolute_name_is_resolved_once_and_sni_keeps_the_original_name(leaf, mo
     assert system.names == ["www.example.com."]
     assert set(srv.server_names) == {"www.example.com", None}  # None: the scanner's own no-SNI check
     assert [o.key for o in obs if o.kind is AssetKind.PROTOCOL] == [f"protocol:{target.uri}:TLSv1.2"]
+
+
+@pytest.fixture
+def connected(monkeypatch):
+    """Every address the scanner opens a connection to."""
+    addresses = []
+    real = socket.create_connection
+
+    def create_connection(address, *args, **kwargs):
+        addresses.append(address[0])
+        return real(address, *args, **kwargs)
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    return addresses
+
+
+@pytest.mark.parametrize("kind", ["tls", "smtp", "imap"])
+def test_next_address_is_tried_when_the_first_does_not_connect(leaf, monkeypatch, connected, kind):
+    system = SystemResolver(monkeypatch, {"www.example.com.": ["127.0.0.2", "127.0.0.1", "127.0.0.3"]})
+    with serve(*leaf, mode=kind) as srv:  # on 127.0.0.1 only
+        target = Target(kind, "www.example.com", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target], FAST))
+    assert system.names == ["www.example.com."]  # one lookup for all the addresses
+    assert connected[0] == "127.0.0.2" and set(connected[1:]) == {"127.0.0.1"}
+    assert set(srv.server_names) == {"www.example.com", None}
+    (proto,) = [o for o in obs if o.kind is AssetKind.PROTOCOL]
+    assert proto.attributes["address"] == "127.0.0.1" and all(o.determined for o in obs)
+
+
+def test_at_most_three_addresses_are_tried_and_the_gap_names_them(monkeypatch, connected):
+    system = SystemResolver(monkeypatch, {"www.example.com.": [f"127.0.0.{i}" for i in range(2, 7)]})
+    target = Target("tls", "www.example.com", free_port())
+    (gap,) = TlsCollector().collect(target, make_ctx([target], FAST))
+    assert system.names == ["www.example.com."]
+    assert connected == ["127.0.0.2", "127.0.0.3", "127.0.0.4"]
+    assert gap.key == f"service:{target.uri}" and gap.determined is False
+    assert gap.attributes["reason"] == ("connectivity error: connection refused or reset by the server "
+                                        "(tried 127.0.0.2, 127.0.0.3, 127.0.0.4); other addresses not tried: 2")
+
+
+def test_server_that_connects_but_fails_the_handshake_is_not_bypassed(leaf, monkeypatch, connected):
+    SystemResolver(monkeypatch, {"www.example.com.": ["127.0.0.1", "127.0.0.2"]})
+    with serve(*leaf, mode="smtp-plain") as srv:
+        target = Target("smtp", "www.example.com", srv.port)
+        (gap,) = TlsCollector().collect(target, make_ctx([target], FAST))
+    assert set(connected) == {"127.0.0.1"}
+    assert gap.attributes["reason"] == (
+        "connectivity error: STARTTLS rejected by the server (tried 127.0.0.1); other addresses not tried: 1")
 
 
 def test_unsupported_key_type_keeps_protocol_observations(leaf, monkeypatch):
@@ -263,22 +312,36 @@ PROBING_FAILED = "TLS probing failed: could not find a TLS version and cipher su
     (errors.ServerRejectedTlsHandshake, "x", "TLS handshake rejected by the server"),
     (errors.ConnectionToServerFailed, "x", "connection failed")])
 def test_connectivity_reason_is_plain_and_the_raw_text_is_kept(cls, message, reason):
-    gap = connectivity_gap(trace_of(cls, message), TARGET, T0)
+    gap = connectivity_gap([("192.0.2.1", trace_of(cls, message))], TARGET, T0)
     assert gap.attributes == {
-        "reason": f"connectivity error: {reason}",
+        "reason": f"connectivity error: {reason} (tried 192.0.2.1)",
         "detail": f'sslyze.errors.{cls.__name__}: www.example.com:443 -> "{message}".'}
 
 
 def test_unknown_connectivity_error_keeps_its_text_without_the_module_path():
-    gap = connectivity_gap(trace_of(errors.ConnectionToHttpProxyFailed, "a.b.c: no"), TARGET, T0)
+    gap = connectivity_gap([("192.0.2.1", trace_of(errors.ConnectionToHttpProxyFailed, "a.b.c: no"))], TARGET, T0)
     raw = 'ConnectionToHttpProxyFailed: www.example.com:443 -> "a.b.c: no".'
-    assert gap.attributes == {"reason": f"connectivity error: {raw}", "detail": f"sslyze.errors.{raw}"}
-    builtin = connectivity_gap(TracebackException.from_exception(OSError("odd")), TARGET, T0)
-    assert builtin.attributes["reason"] == "connectivity error: OSError: odd"
+    assert gap.attributes == {"reason": f"connectivity error: {raw} (tried 192.0.2.1)",
+                              "detail": f"sslyze.errors.{raw}"}
+    builtin = connectivity_gap([("192.0.2.1", TracebackException.from_exception(OSError("odd")))], TARGET, T0)
+    assert builtin.attributes["reason"] == "connectivity error: OSError: odd (tried 192.0.2.1)"
 
 
 def test_connectivity_error_without_a_trace_has_no_detail():
-    assert connectivity_gap(None, TARGET, T0).attributes == {"reason": "connectivity error: no TLS connectivity"}
+    assert connectivity_gap([("192.0.2.1", None)], TARGET, T0).attributes == {
+        "reason": "connectivity error: no TLS connectivity (tried 192.0.2.1)"}
+
+
+def test_addresses_failing_differently_keep_their_own_reason():
+    failures = [("192.0.2.1", trace_of(errors.ConnectionToServerTimedOut, "x")),
+                ("192.0.2.2", trace_of(errors.ServerRejectedConnection, "y"))]
+    attributes = connectivity_gap(failures, TARGET, T0, untried=1).attributes
+    assert attributes["reason"] == (
+        "connectivity error: connection timed out (tried 192.0.2.1); "
+        "connection refused or reset by the server (tried 192.0.2.2); other addresses not tried: 1")
+    assert attributes["detail"] == (
+        '192.0.2.1: sslyze.errors.ConnectionToServerTimedOut: www.example.com:443 -> "x".; '
+        '192.0.2.2: sslyze.errors.ServerRejectedConnection: www.example.com:443 -> "y".')
 
 
 # Not "tls13": the scanner looks for a second certificate with TLS 1.2 handshakes only (see README).

@@ -80,6 +80,17 @@ def test_protocol_with_cipher_suites():
     assert props(c)["cbom:tls:starttls"] == ["smtp"]
 
 
+def test_protocol_names_the_address_that_was_inventoried():
+    attributes = {"endpoint": "www.example.com:443", "version": "TLSv1.2", "cipher_suites": [], "address": "192.0.2.2"}
+    seen = make_observation(kind=AssetKind.PROTOCOL, key="p:12", attributes=attributes)
+    failed = make_observation(kind=AssetKind.PROTOCOL, key="p:13", determined=False,
+                              attributes={"reason": "scan command error: x", "address": "192.0.2.2"})
+    doc = export_doc([seen, failed])
+    assert [props(component(doc, ref))["cbom:tls:address"] for ref in ("p:12", "p:13")] == [["192.0.2.2"]] * 2
+    del attributes["address"]  # older databases
+    assert "cbom:tls:address" not in props(component(export_doc([seen]), "p:12"))
+
+
 def key_name(doc, obs):
     return component(doc, f"key:sha256:{obs.attributes['public_key']['spki_sha256']}")["name"]
 
