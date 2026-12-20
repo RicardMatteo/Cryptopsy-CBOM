@@ -60,6 +60,14 @@ def test_parse_policy():
         mode="enforce", mx=("mail.protonmail.ch", "mailsec.protonmail.ch"), max_age=604800)
 
 
+def test_first_value_of_a_duplicate_field_wins_except_mx():            # RFC 8461 section 3.2
+    assert parse_mta_sts_policy(POLICY + "version: STSv2\nmode: none\nmax_age: 1\nmx: c.example.com\n") == MtaStsPolicy(
+        mode="enforce", mx=("mail.protonmail.ch", "mailsec.protonmail.ch", "c.example.com"), max_age=604800)
+    for field in ("mode: bogus\n", "max_age: x\n", "version: STSv2\n"):  # also when the first one is invalid
+        with pytest.raises(ValueError):
+            parse_mta_sts_policy(field + POLICY)
+
+
 @pytest.mark.parametrize("text", ["version: STSv2\nmode: enforce\n", "version: STSv1\nmx: a.example.com\n"])
 def test_invalid_policy_is_rejected(text):
     with pytest.raises(ValueError):

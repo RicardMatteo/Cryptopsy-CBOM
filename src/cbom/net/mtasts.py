@@ -101,30 +101,25 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
-    mode: str | None = None
-    version: str | None = None
+    fields: dict[str, str] = {}
     mx: list[str] = []
-    max_age: int | None = None
     for line in text.splitlines():
         key, sep, value = line.partition(":")
         if not sep:
             continue
         key, value = key.strip().lower(), value.strip()
-        if key == "version":
-            version = value
-        elif key == "mode":
-            mode = value
-        elif key == "mx":
+        if key == "mx":
             mx.append(value)
-        elif key == "max_age":
-            max_age = int(value) if _MAX_AGE.fullmatch(value) else None
+        else:
+            fields.setdefault(key, value)  # RFC 8461 section 3.2: only the first of duplicate fields counts
+    version, mode, max_age = (fields.get(key) for key in ("version", "mode", "max_age"))
     if version != "STSv1":
         raise ValueError(f"unsupported MTA-STS version: {version!r}")
     if mode not in _MODES:
         raise ValueError(f"invalid MTA-STS mode: {mode!r}")
-    if max_age is None:  # mandatory; also the sign of an answer cut by a connection close
+    if max_age is None or not _MAX_AGE.fullmatch(max_age):  # mandatory; also the sign of an answer cut by a connection close
         raise ValueError("missing or invalid max_age")
-    return MtaStsPolicy(mode=mode, mx=tuple(mx), max_age=max_age)
+    return MtaStsPolicy(mode=mode, mx=tuple(mx), max_age=int(max_age))
 
 
 def _read_body(resp: http.client.HTTPResponse) -> bytes:
