@@ -155,3 +155,18 @@ def test_run_planned_for_other_targets_is_refused_before_any_collection(store):
         with pytest.raises(ValueError, match="not planned"):
             run_scan([A, B], [spy], store, run.run_id, make_ctx([A, B]), CountingPacer())
         assert spy.calls == [] and store.observations(run.run_id) == []
+
+def test_database_error_is_not_blamed_on_the_collector(store, monkeypatch):
+    import sqlite3
+    real, calls = store.append, []
+    def locked_once(run_id, observation):
+        calls.append(observation.key)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        real(run_id, observation)
+    monkeypatch.setattr(store, "append", locked_once)
+    run = planned(store, A, B)
+    with pytest.raises(sqlite3.OperationalError):
+        run_scan([A, B], [SpyCollector()], store, run.run_id, make_ctx([A, B]), CountingPacer())
+    assert calls == ["protocol:a.example.com"]
+    assert store.run_state(run.run_id).missing == (A.uri, B.uri)

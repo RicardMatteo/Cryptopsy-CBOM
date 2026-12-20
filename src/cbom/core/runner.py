@@ -1,4 +1,5 @@
 """Guarded scan runner: scope check first, then paced collection."""
+import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -36,7 +37,7 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
                     total += 1
                     target_failed += not observation.determined
                     target_partial += bool(observation.partial_gaps)
-            except OutOfScopeError:
+            except (OutOfScopeError, sqlite3.Error):  # a database error is not a gap of the collector
                 raise
             except Exception as exc:
                 store.append(run_id, undetermined(

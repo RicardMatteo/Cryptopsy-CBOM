@@ -454,3 +454,34 @@ def test_interrupt_after_the_last_target_finishes_the_run(tmp_path, monkeypatch,
     assert run_status(tmp_path / "cbom.json") == ["complete"]
     assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
     assert capsys.readouterr().err == ""
+
+
+def test_database_error_during_a_scan_is_one_error_line(tmp_path, monkeypatch, capsys):
+    import sqlite3
+    real = ObservationStore.complete_target
+
+    def full(self, run_id, target, finished_at):
+        if target.endswith(":2"):
+            raise sqlite3.OperationalError("database or disk is full")
+        real(self, run_id, target, finished_at)
+    collecting(monkeypatch, lambda target: None)
+    with monkeypatch.context() as m:
+        m.setattr(ObservationStore, "complete_target", full)
+        assert scan(tmp_path, THREE) == 1
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "[1/3] tls://localhost:1 ok", f"error: database {tmp_path / 'm.sqlite'}: database or disk is full"]
+    assert captured.out == "" and not (tmp_path / "cbom.json").exists()
+    # What was stored before the error can still be exported, as an incomplete run.
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
+    assert run_status(tmp_path / "e.json") == ["incomplete"]
+
+
+def test_database_with_missing_tables_is_one_error_line(tmp_path, capsys):
+    import sqlite3
+    make_old_database(tmp_path / "m.sqlite")
+    con = sqlite3.connect(tmp_path / "m.sqlite")
+    con.execute("DROP TABLE observations")
+    con.close()
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 1
+    assert one_error_line(capsys) == f"error: database {tmp_path / 'm.sqlite'}: no such table: observations"
