@@ -113,8 +113,6 @@ class DkimCollector:
                     out.append(self._key(target, ctx, domain, selector, txt, tags,
                                          answer.canonical_name))
                     break
-        if out and not wildcarded and wildcard_error is None:
-            return out
         reasons = []
         if wildcarded:
             reasons.append("wildcard DKIM record: selectors cannot be confirmed")
@@ -126,6 +124,8 @@ class DkimCollector:
             reasons.append(f"DNS errors on: {', '.join(errored)}")
         if mx.status is DnsStatus.ERROR:
             reasons.append(f"MX lookup failed: {mx.error}")
+        if not reasons:
+            return out
         gap = undetermined(AssetKind.DKIM_KEY, f"dkim:{domain}:unknown-selectors",
                            target.uri, SOURCE, "; ".join(reasons), ctx.now())
         return [*out, gap]

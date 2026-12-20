@@ -123,7 +123,17 @@ def test_mx_lookup_error_falls_back_to_generic_selectors_and_is_reported():
     assert obs.attributes["reason"].endswith("; MX lookup failed: SERVFAIL")
     found = collect({("example.com", "MX"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL"),
                      ("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={ED_P}")})
-    assert list(found) == ["dkim:example.com:mail"]
+    assert list(found) == ["dkim:example.com:mail", "dkim:example.com:unknown-selectors"]
+    assert found["dkim:example.com:mail"].determined
+    assert found["dkim:example.com:unknown-selectors"].attributes["reason"] == "MX lookup failed: SERVFAIL"
+
+
+def test_selector_errors_are_reported_even_when_another_selector_is_found():
+    found = collect({("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={ED_P}"),
+                     ("k1._domainkey.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out"),
+                     ("s1._domainkey.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out")})
+    assert list(found) == ["dkim:example.com:mail", "dkim:example.com:unknown-selectors"]
+    assert found["dkim:example.com:unknown-selectors"].attributes["reason"] == "DNS errors on: k1, s1"
 
 
 def test_wildcard_dkim_record_does_not_confirm_selectors():
