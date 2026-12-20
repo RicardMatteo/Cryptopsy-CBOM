@@ -210,7 +210,7 @@ def test_interrupted_scan_exits_130_and_writes_an_explicitly_incomplete_cbom(tmp
     assert interrupted() == 130
     captured = capsys.readouterr()
     assert captured.err.splitlines() == ["[1/3] tls://localhost:1 ok", "scan interrupted: 1/3 targets completed"]
-    assert captured.out == f"2 observations (2 undetermined) -> {tmp_path / 'cbom.json'}\n"
+    assert captured.out == f"2 observations (0 undetermined), 2 targets not completed -> {tmp_path / 'cbom.json'}\n"
     text = (tmp_path / "cbom.json").read_text()
     validate_cbom(text)
     assert run_status(tmp_path / "cbom.json") == ["incomplete"]
@@ -227,7 +227,7 @@ def test_export_of_an_incomplete_run_warns_and_is_byte_identical(tmp_path, inter
     captured = capsys.readouterr()
     (warning,) = captured.err.splitlines()
     assert warning.startswith("warning: run ") and warning.endswith(" is incomplete: 1/3 targets completed")
-    assert "2 observations (2 undetermined) -> " in captured.out
+    assert "2 observations (0 undetermined), 2 targets not completed -> " in captured.out
     assert again.read_bytes() == (tmp_path / "cbom.json").read_bytes()
 
 

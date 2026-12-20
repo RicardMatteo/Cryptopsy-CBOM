@@ -49,12 +49,12 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _write_cbom(observations: Sequence[Observation], run: RunInfo, state: RunState,
-                output: Path) -> tuple[int, str]:
-    """Write the CBOM; return (stored observations, gaps as text), unfinished targets being undetermined."""
+def _write_cbom(observations: Sequence[Observation], run: RunInfo, state: RunState, output: Path) -> str:
+    """Write the CBOM; return the summary line. Counts are stored observations, unfinished targets come apart."""
     write_output(output, to_json(build_bom(observations, run, state)))
-    undetermined = sum(not o.determined for o in observations) + len(state.missing)
-    return len(observations), _gaps_text(undetermined, sum(bool(o.partial_gaps) for o in observations))
+    gaps = _gaps_text(sum(not o.determined for o in observations), sum(bool(o.partial_gaps) for o in observations))
+    missing = f", {len(state.missing)} targets not completed" if state.missing else ""
+    return f"{len(observations)} observations ({gaps}){missing} -> {output}"
 
 
 def _gaps_text(undetermined: int, partial: int) -> str:
@@ -140,8 +140,7 @@ def _scan(args: argparse.Namespace) -> int:
                 remove_output(args.output)
                 run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
                          progress=_print_progress)
-                count, gaps = _write_cbom(store.observations(run.run_id), run, store.run_state(run.run_id),
-                                          args.output)
+                summary = _write_cbom(store.observations(run.run_id), run, store.run_state(run.run_id), args.output)
             except KeyboardInterrupt as stop:
                 # What was collected is kept and the CBOM names what is missing. A second signal is not caught.
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -152,10 +151,10 @@ def _scan(args: argparse.Namespace) -> int:
                     store.finish_run(run.run_id, _now())
                     state = store.run_state(run.run_id)
                 print(f"scan interrupted: {_targets_done(state)}", file=sys.stderr, flush=True)
-                count, gaps = _write_cbom(store.observations(run.run_id), run, state, args.output)
+                summary = _write_cbom(store.observations(run.run_id), run, state, args.output)
     finally:
         store.close()
-    print(f"{count} observations ({gaps}) -> {args.output}")
+    print(summary)
     return code
 
 
@@ -190,8 +189,8 @@ def _export(args: argparse.Namespace) -> int:
         print(f"warning: run {run.run_id} is incomplete: {_targets_done(state)}", file=sys.stderr)
     elif state.status is RunStatus.UNKNOWN:
         print(f"warning: run {run.run_id} has no completion record: targets may be missing", file=sys.stderr)
-    count, gaps = _write_cbom(observations, run, state, args.output)
-    print(f"{count} observations ({gaps}) -> {args.output}")
+    summary = _write_cbom(observations, run, state, args.output)
+    print(summary)
     return 0
 
 

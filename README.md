@@ -74,13 +74,13 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 - `--interval` : secondes entre deux cibles (défaut 2).
 - `--timeout` : délai réseau en secondes (défaut 5).
 - Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
-- Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles.
+- Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles. U et P comptent des observations parmi les N. S'il reste des cibles non terminées, elles sont comptées à part : `N observations (U undetermined), M targets not completed -> cbom.json`.
 
 Chaque scan est un « run » enregistré dans le fichier SQLite.
 
 Les fichiers de sortie (cibles et CBOM) sont écrits à part puis renommés : jamais de fichier à moitié écrit. Si le fichier `--output` d'un scan existe déjà, il est supprimé au démarrage, une fois les vérifications passées et avant la première collecte : après un arrêt brutal, l'ancien CBOM ne peut pas être pris pour le nouveau. Donner un autre nom pour garder l'ancien.
 
-Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Si toutes les cibles étaient déjà terminées, rien ne manque : le run est `complete`, seul le code retour signale l'arrêt. Ces cibles comptent dans `(U undetermined)`, mais pas dans `N observations`. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
+Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Si toutes les cibles étaient déjà terminées, rien ne manque : le run est `complete`, seul le code retour signale l'arrêt. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
 
 ### 4. Export sans rescanner
 
