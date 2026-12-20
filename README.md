@@ -89,7 +89,7 @@ cbom export --db client.sqlite --output cbom.json              # dernier run
 cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 ```
 
-L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
+L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Pendant un scan, l'export montre la base à un instant précis. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
 Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie ou de base inexistant, sortie qui est un dossier, dans un dossier non accessible en écriture, ou identique à un fichier d'entrée), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet).
 
@@ -112,7 +112,9 @@ Toutes les propriétés ont le préfixe `cbom:`.
 
 Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui n'accepte que TLS 1.3 ne montre que son certificat par défaut, et rien dans le CBOM ne signale l'autre.
 
-Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Un certificat porte le nom de son CN, à défaut son premier SAN, à défaut `certificate 1a2b3c4d` (début de l'empreinte). Les clés publiques suivent la même règle : `EC-384 (CN)`, `EC-384 (SAN)` ou `EC-384 (key 1a2b3c4d)`.
+Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Plusieurs enregistrements SPF (ou DMARC) pour un même domaine donnent un composant undetermined (`multiple v=spf1 records`) : aucune politique ne s'applique, les enregistrements trouvés sont dans `cbom:mail:record`.
+
+Un certificat porte le nom de son CN, à défaut son premier SAN, à défaut `certificate 1a2b3c4d` (début de l'empreinte). Les clés publiques suivent la même règle : `EC-384 (CN)`, `EC-384 (SAN)` ou `EC-384 (key 1a2b3c4d)`.
 
 Les textes lus sur le réseau peuvent contenir des caractères invisibles ou qui inversent le sens de lecture : le CBOM les montre sous la forme `\u202e`. La base garde le texte d'origine.
 
