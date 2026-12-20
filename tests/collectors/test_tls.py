@@ -3,16 +3,21 @@ from traceback import TracebackException
 from types import SimpleNamespace
 
 import pytest
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum as G
 from sslyze import errors
 from sslyze.plugins.supported_groups_plugin import SupportedGroupsScanResult
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum, ScanCommandErrorReasonEnum
 
-from cbom.collectors.tls import TlsCollector, connectivity_gap, group_observations
+from cbom.collectors.tls import (
+    TlsCollector, certificate_observations, connectivity_gap, group_observations)
+from cbom.collectors.x509 import certificate_observation
 from cbom.core.pacing import ScanSettings
 from cbom.core.model import AssetKind
 from cbom.core.scope import OutOfScopeError, Target
-from helpers.certs import make_leaf_pem
+from helpers.certs import make_cert, make_leaf_pem, write_pem
 from helpers.factories import T0, make_ctx
 from helpers.servers import free_port, serve
 from helpers.sysresolver import SystemResolver
@@ -118,8 +123,47 @@ def test_unsupported_key_type_keeps_protocol_observations(leaf, monkeypatch):
         obs = TlsCollector().collect(target, make_ctx([target]))
     assert [o.attributes["version"] for o in obs if o.kind is AssetKind.PROTOCOL] == ["TLSv1.2"]
     (cert,) = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
-    assert cert.determined is False and cert.key == f"cert:unknown:localhost:{srv.port}"
+    assert cert.determined is False and cert.key.startswith(f"cert:unknown:localhost:{srv.port}:")
     assert "X448PublicKey" in cert.attributes["reason"]
+
+
+@pytest.mark.parametrize("error", [
+    ValueError("error parsing asn1 value"), UnsupportedAlgorithm("unsupported curve"),
+    x509.DuplicateExtension("duplicate extension", x509.ExtensionOID.SUBJECT_ALTERNATIVE_NAME),
+    x509.UnsupportedGeneralNameType("x400Address")])
+def test_unreadable_certificates_are_separate_gaps_and_keep_the_rest(monkeypatch, error):
+    leaf, bad1, bad2 = (make_cert(cn, key="ec-p256")[0] for cn in ("leaf.example.com", "bad1", "bad2"))
+    real = certificate_observation
+
+    def observe(cert, **kwargs):
+        if cert in (bad1, bad2):
+            raise error
+        return real(cert, **kwargs)
+    monkeypatch.setattr("cbom.collectors.tls.certificate_observation", observe)
+    first, gap1, gap2 = certificate_observations([leaf, bad1, bad2], TARGET, T0)
+    assert first.determined and first.attributes["subject"] == "CN=leaf.example.com"
+    assert gap1.key != gap2.key
+    for gap in (gap1, gap2):
+        assert gap.kind is AssetKind.CERTIFICATE and gap.determined is False
+        assert gap.key.startswith("cert:unknown:www.example.com:443:")
+        assert gap.attributes["reason"] == f"unreadable intermediate certificate: {error}"
+    # The same certificate keeps its key wherever it stands in the chain.
+    assert [o.key for o in certificate_observations([bad2, bad1], TARGET, T0)] == [gap2.key, gap1.key]
+
+
+def test_served_certificate_with_a_broken_extension_keeps_the_endpoint(tmp_path):
+    cert, key = make_cert("broken.example.com")
+    broken = x509.CertificateBuilder(
+        issuer_name=cert.issuer, subject_name=cert.subject, public_key=cert.public_key(),
+        serial_number=1, not_valid_before=cert.not_valid_before_utc, not_valid_after=cert.not_valid_after_utc,
+    ).add_extension(x509.UnrecognizedExtension(
+        x509.ExtensionOID.SUBJECT_ALTERNATIVE_NAME, b"not asn1"), critical=False).sign(key, hashes.SHA256())
+    with serve(*write_pem(tmp_path, broken, key)) as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    (gap,) = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
+    assert gap.determined is False and gap.attributes["reason"]
+    assert [o.attributes["version"] for o in obs if o.kind is AssetKind.PROTOCOL] == ["TLSv1.2"]
 
 
 def test_scan_emits_no_trust_store_deprecation_warning(leaf):

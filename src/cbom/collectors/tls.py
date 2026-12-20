@@ -1,9 +1,13 @@
 """Direct TLS endpoint inventory using sslyze."""
 import warnings
+from collections.abc import Sequence
 from datetime import datetime
 from traceback import TracebackException
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.utils import CryptographyDeprecationWarning
+from cryptography.x509 import Certificate, DuplicateExtension, UnsupportedGeneralNameType
 from nassl.ephemeral_key_info import OpenSslGroupTypeEnum
 from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerNetworkConfiguration,
                     ServerNetworkLocation, ServerScanRequest)
@@ -44,6 +48,10 @@ GROUP_TYPES: dict[OpenSslGroupTypeEnum, tuple[str, str]] = {
     OpenSslGroupTypeEnum.POST_QUANTUM: ("post-quantum", "pure"),
     OpenSslGroupTypeEnum.POST_QUANTUM_HYBRID: ("post-quantum-hybrid", "hybrid"),
 }
+
+
+# What cryptography raises on a certificate it cannot read; the last two are not ValueErrors.
+UNREADABLE_CERTIFICATE = (ValueError, UnsupportedAlgorithm, DuplicateExtension, UnsupportedGeneralNameType)
 
 
 def _qualified(cls: type[Exception]) -> str:
@@ -108,6 +116,26 @@ def group_observations(attempt, target: Target, observed_at: datetime) -> list[O
     return observations
 
 
+def certificate_observations(chain: Sequence[Certificate], target: Target,
+                             observed_at: datetime) -> list[Observation]:
+    """One observation per certificate; an unreadable one is a gap of its own and hides nothing else."""
+    observations = []
+    for index, cert in enumerate(chain):
+        position = "leaf" if index == 0 else "intermediate"
+        try:
+            observations.append(certificate_observation(
+                cert, target=target.uri, source=SOURCE, position=position, observed_at=observed_at))
+        except UNREADABLE_CERTIFICATE as exc:
+            reason = (f"unsupported public key type {exc.key_type} ({position} certificate)"
+                      if isinstance(exc, UnsupportedPublicKeyError)
+                      else f"unreadable {position} certificate: {exc}")
+            fingerprint = cert.fingerprint(SHA256()).hex()[:16]
+            observations.append(undetermined(
+                AssetKind.CERTIFICATE, f"cert:unknown:{target.host}:{target.port}:{fingerprint}",
+                target.uri, SOURCE, reason, observed_at))
+    return observations
+
+
 def observations_from_result(result: ServerScanResult, target: Target,
                              observed_at: datetime) -> list[Observation]:
     endpoint = f"{target.host}:{target.port}"
@@ -124,15 +152,7 @@ def observations_from_result(result: ServerScanResult, target: Target,
             f"scan command error: {_command_error(info)}", observed_at))
     elif info.status is ScanCommandAttemptStatusEnum.COMPLETED and info.result.certificate_deployments:
         chain = info.result.certificate_deployments[0].received_certificate_chain
-        for index, cert in enumerate(chain):
-            position = "leaf" if index == 0 else "intermediate"
-            try:
-                observations.append(certificate_observation(
-                    cert, target=target.uri, source=SOURCE, position=position, observed_at=observed_at))
-            except UnsupportedPublicKeyError as exc:
-                observations.append(undetermined(
-                    AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE,
-                    f"unsupported public key type {exc.key_type} ({position} certificate)", observed_at))
+        observations.extend(certificate_observations(chain, target, observed_at))
 
     starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
     for command, version in VERSION_COMMANDS.items():
