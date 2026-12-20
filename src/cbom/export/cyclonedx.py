@@ -296,9 +296,11 @@ def _undetermined(obs: Observation) -> list[Component]:
                      crypto_properties=crypto)
     if obs.kind is AssetKind.PROTOCOL and obs.attributes.get("address"):
         comp.properties.add(_prop("tls:address", obs.attributes["address"]))
-    if obs.kind is AssetKind.MAIL_POLICY:  # records that contradict each other are the finding
+    # Records that contradict each other are the finding.
+    record_property = {AssetKind.MAIL_POLICY: "mail:record", AssetKind.DKIM_KEY: "dkim:record"}.get(obs.kind)
+    if record_property:
         for record in obs.attributes.get("records", []):
-            comp.properties.add(_prop("mail:record", record))
+            comp.properties.add(_prop(record_property, record))
     return [comp]
 
 

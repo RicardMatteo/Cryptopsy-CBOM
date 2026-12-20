@@ -104,15 +104,20 @@ class DkimCollector:
                 continue
             if answer.status is not DnsStatus.OK:
                 continue
-            for txt in answer.records:
-                tags = parse_dkim_record(txt)
-                if tags is not None:
-                    if txt in wildcard:
-                        wildcarded = True
-                        continue
-                    out.append(self._key(target, ctx, domain, selector, txt, tags,
-                                         answer.canonical_name, wildcard_error))
-                    break
+            records = list(dict.fromkeys(txt for txt in answer.records if parse_dkim_record(txt) is not None))
+            if not records:
+                continue
+            if wildcard.issuperset(records):
+                wildcarded = True
+            elif len(records) > 1:  # RFC 6376 section 3.6.2.2: the result is undefined
+                out.append(Observation(
+                    kind=AssetKind.DKIM_KEY, key=f"dkim:{domain}:{selector}", target=target.uri, source=SOURCE,
+                    method=Method.DETECTED, observed_at=ctx.now(), determined=False,
+                    attributes={"reason": "multiple DKIM records", "domain": domain, "selector": selector,
+                                "records": records, "cname": answer.canonical_name}))
+            else:
+                out.append(self._key(target, ctx, domain, selector, records[0], parse_dkim_record(records[0]),
+                                     answer.canonical_name, wildcard_error))
         reasons = []
         if wildcarded:
             reasons.append("wildcard DKIM record: selectors cannot be confirmed")

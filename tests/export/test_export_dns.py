@@ -175,6 +175,13 @@ def test_partial_gap_is_exported_on_the_component_that_has_it():
     assert p["cbom:partial_gap"] == ["dnssec:ds_status: DNS error: timed out"]
 
 
+def test_contradicting_dkim_records_are_exported():
+    obs = make_observation(kind=AssetKind.DKIM_KEY, key="dkim:example.com:mail", determined=False, attributes={
+        "reason": "multiple DKIM records", "domain": "example.com", "selector": "mail", "records": ["b", "a"]})
+    p = props(component(export_doc([obs]), "dkim:example.com:mail"))
+    assert p["cbom:undetermined_reason"] == ["multiple DKIM records"] and p["cbom:dkim:record"] == ["a", "b"]
+
+
 def test_merged_component_keeps_the_partial_gaps_of_every_observation():
     def zone(hour, *gaps):
         return make_observation(

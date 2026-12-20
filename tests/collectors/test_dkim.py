@@ -187,13 +187,23 @@ def test_wildcard_gap_keeps_dns_error_and_mx_details():
                                         "; DNS errors on: k1; MX lookup failed: SERVFAIL")
 
 
-def test_extra_records_after_the_wildcard_one_are_still_examined():
+def test_several_different_records_at_one_selector_are_undetermined():  # RFC 6376 section 3.6.2.2
+    first, second = f"v=DKIM1; k=rsa; p={RSA_P}", f"v=DKIM1; k=ed25519; p={ED_P}"
+    (key,) = collect({("mail._domainkey.example.com", "TXT"): ok(first, "unrelated", second, first)}).values()
+    assert key.key == "dkim:example.com:mail" and key.kind is AssetKind.DKIM_KEY and not key.determined
+    assert key.attributes == {"reason": "multiple DKIM records", "domain": "example.com", "selector": "mail",
+                              "records": [first, second], "cname": None}
+    (key,) = collect({("mail._domainkey.example.com", "TXT"): ok(first, "unrelated", first)}).values()
+    assert key.determined and key.attributes["record"] == first  # the same record twice is one record
+
+
+def test_record_next_to_a_copy_of_the_wildcard_one_is_undetermined():
     wild = f"v=DKIM1; k=rsa; p={RSA_P}"
     own = f"v=DKIM1; k=ed25519; p={ED_P}"
     table = {(f"{s}._domainkey.example.com", "TXT"): ok(wild) for s in [PROBE, *GENERIC_SELECTORS]}
-    table[("mail._domainkey.example.com", "TXT")] = ok(wild, own)
-    found = collect(table)
-    assert found["dkim:example.com:mail"].attributes["record"] == own
+    table[("mail._domainkey.example.com", "TXT")] = ok(wild, own)  # a name that exists gets no wildcard: both are its own
+    key = collect(table)["dkim:example.com:mail"]
+    assert not key.determined and key.attributes["records"] == [wild, own]
 
 
 def test_every_record_of_the_wildcard_is_skipped():
