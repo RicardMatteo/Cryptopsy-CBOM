@@ -359,23 +359,52 @@ def test_server_with_an_rsa_and_an_ecdsa_certificate_reports_both(leaf, tmp_path
         ("EC", "leaf"), ("RSA", "leaf")]
 
 
-@pytest.mark.parametrize("mode,gaps", [
-    ("tls13", ("cert: other certificates not checked (TLS 1.3 only)",)), ("tls", ()), ("tls12+13", ())])
-def test_tls13_only_endpoint_says_other_certificates_were_not_checked(leaf, tmp_path, mode, gaps):
+def unchecked(port, host="localhost"):
+    return f"cert: other certificates of {host}:{port} not checked (TLS 1.2 not accepted)"
+
+
+@pytest.mark.parametrize("mode,gap", [("tls13", True), ("tls", False), ("tls12+13", False)])
+def test_endpoint_without_tls12_says_other_certificates_were_not_checked(leaf, tmp_path, mode, gap):
     ecdsa = write_pem(tmp_path, *make_cert("localhost", sans=["localhost"], key="ec-p256"))
     with serve(*leaf, mode=mode, ecdsa=ecdsa) as srv:
         target = Target("tls", "localhost", srv.port)
         obs = TlsCollector().collect(target, make_ctx([target]))
     certs = [o for o in obs if o.kind is AssetKind.CERTIFICATE]
     assert len(certs) == (1 if mode == "tls13" else 2)
-    assert [o.partial_gaps for o in certs] == [gaps] * len(certs)
+    assert [o.partial_gaps for o in certs] == [(unchecked(srv.port),) if gap else ()] * len(certs)
     assert all(o.partial_gaps == () for o in obs if o not in certs)
 
 
 def test_only_the_leaf_carries_the_unchecked_certificates_gap():
     chain = [make_cert(cn, key="ec-p256")[0] for cn in ("leaf", "intermediate")]
-    obs = certificate_observations([chain], TARGET, T0, tls13_only=True)
-    assert [len(o.partial_gaps) for o in obs] == [1, 0]
+    obs = certificate_observations([chain], TARGET, T0, others_unchecked=True)
+    assert [o.partial_gaps for o in obs] == [(unchecked(443, "www.example.com"),), ()]
+
+
+def test_unreadable_leaf_says_other_certificates_were_not_checked(monkeypatch):
+    def unreadable(cert, **kwargs):
+        raise ValueError("bad")
+    monkeypatch.setattr("cbom.collectors.tls.certificate_observation", unreadable)
+    chain = [make_cert(cn, key="ec-p256")[0] for cn in ("leaf", "intermediate")]
+    obs = certificate_observations([chain], TARGET, T0, others_unchecked=True)
+    assert [o.attributes["reason"] for o in obs] == [
+        f"unreadable leaf certificate: bad; {unchecked(443, 'www.example.com')}",
+        "unreadable intermediate certificate: bad"]
+
+
+@pytest.mark.parametrize("accepted,failed,expected", [
+    (("TLSv1.3",), (), True), (("TLSv1.3", "TLSv1.1"), (), True), (("TLSv1.3",), ("TLSv1.0",), True),
+    (("TLSv1.3", "TLSv1.2"), (), False), (("TLSv1.2",), (), False), ((), (), False),
+    (("TLSv1.3",), ("TLSv1.2",), False),  # not known to be refused: the failed check is its own gap
+])
+def test_other_certificates_are_unchecked_when_tls13_is_accepted_and_tls12_refused(accepted, failed, expected):
+    from types import SimpleNamespace as NS
+    from cbom.collectors.tls import VERSION_COMMANDS, _others_unchecked
+    from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum as Status
+    scan = NS(**{command.value: NS(status=Status.ERROR, result=None) if version in failed else
+                 NS(status=Status.COMPLETED, result=NS(accepted_cipher_suites=["x"] if version in accepted else []))
+                 for command, version in VERSION_COMMANDS.items()})
+    assert _others_unchecked(scan) is expected
 
 
 def test_chains_of_one_endpoint_share_their_common_certificates():

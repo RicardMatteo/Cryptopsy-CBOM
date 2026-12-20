@@ -149,10 +149,11 @@ def group_observations(attempt, target: Target, observed_at: datetime) -> list[O
 
 
 def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Target,
-                             observed_at: datetime, *, tls13_only: bool = False) -> list[Observation]:
+                             observed_at: datetime, *, others_unchecked: bool = False) -> list[Observation]:
     """One observation per distinct certificate of the endpoint, which may serve several chains (RSA and
     ECDSA); an unreadable one is a gap of its own and hides nothing else. The scanner can ask for the
-    second chain in TLS 1.2 only: without it (`tls13_only`), the leaf says so."""
+    second chain in TLS 1.2 only: without it (`others_unchecked`), the leaf says so."""
+    unchecked = f"cert: other certificates of {target.host}:{target.port} not checked (TLS 1.2 not accepted)"
     positions: dict[Certificate, str] = {}
     for chain in chains:
         for index, cert in enumerate(chain):
@@ -165,13 +166,15 @@ def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Ta
         try:
             observation = certificate_observation(
                 cert, target=target.uri, source=SOURCE, position=position, observed_at=observed_at)
-            if tls13_only and position == "leaf":
-                observation.attributes["gaps"] = ["cert: other certificates not checked (TLS 1.3 only)"]
+            if others_unchecked and position == "leaf":
+                observation.attributes["gaps"] = [unchecked]
             observations.append(observation)
         except UNREADABLE_CERTIFICATE as exc:
             reason = (f"unsupported public key type {exc.key_type} ({position} certificate)"
                       if isinstance(exc, UnsupportedPublicKeyError)
                       else f"unreadable {position} certificate: {exc}")
+            if others_unchecked and position == "leaf":
+                reason = f"{reason}; {unchecked}"
             fingerprint = cert.fingerprint(SHA256()).hex()[:16]
             observations.append(undetermined(
                 AssetKind.CERTIFICATE, f"cert:unknown:{target.host}:{target.port}:{fingerprint}",
@@ -179,11 +182,12 @@ def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Ta
     return observations
 
 
-def _tls13_only(scan) -> bool:
-    """TLS 1.3 accepted and every older version refused; a version whose check failed is a gap of its own."""
-    attempts = {version: getattr(scan, command.value) for command, version in VERSION_COMMANDS.items()}
-    return (all(a.status is ScanCommandAttemptStatusEnum.COMPLETED for a in attempts.values())
-            and [v for v, a in attempts.items() if a.result.accepted_cipher_suites] == ["TLSv1.3"])
+def _others_unchecked(scan) -> bool:
+    """TLS 1.3 accepted and TLS 1.2 refused; a TLS 1.2 check that failed is a gap of its own."""
+    tls12, tls13 = (getattr(scan, command.value) for command in (
+        ScanCommand.TLS_1_2_CIPHER_SUITES, ScanCommand.TLS_1_3_CIPHER_SUITES))
+    return (all(a.status is ScanCommandAttemptStatusEnum.COMPLETED for a in (tls12, tls13))
+            and bool(tls13.result.accepted_cipher_suites) and not tls12.result.accepted_cipher_suites)
 
 
 def observations_from_result(result: ServerScanResult, target: Target, address: str,
@@ -200,7 +204,8 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
             "certificate could not be read by the scanner", observed_at, detail=detail))
     elif info.status is ScanCommandAttemptStatusEnum.COMPLETED:
         chains = [d.received_certificate_chain for d in info.result.certificate_deployments]
-        observations.extend(certificate_observations(chains, target, observed_at, tls13_only=_tls13_only(scan)))
+        observations.extend(certificate_observations(chains, target, observed_at,
+                                                     others_unchecked=_others_unchecked(scan)))
 
     starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
     for command, version in VERSION_COMMANDS.items():
