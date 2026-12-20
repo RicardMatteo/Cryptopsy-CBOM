@@ -82,6 +82,26 @@ def _common_name(subject: str) -> str:
     return re.sub(r"\\(.)", r"\1", match.group(1)) if match else subject
 
 
+def _key_label(owner: Observation) -> str:
+    """Suffix telling public keys of the same type apart: CN of the cert carrying it, else a fingerprint prefix."""
+    match = _CN.search(owner.attributes["subject"])
+    cn = re.sub(r"\\(.)", r"\1", match.group(1)) if match else ""
+    return cn or f"key {owner.attributes['public_key']['spki_sha256'][:8]}"
+
+
+def _key_owners(primaries: Sequence[Observation]) -> dict[str, Observation]:
+    """Per public key, the certificate that names it: leaf first, then by subject and key, order-independent."""
+    owners: dict[str, Observation] = {}
+    for obs in primaries:
+        if obs.kind is not AssetKind.CERTIFICATE or not obs.determined:
+            continue
+        ref = f"key:sha256:{obs.attributes['public_key']['spki_sha256']}"
+        rank = lambda o: (o.attributes["position"] != "leaf", o.attributes["subject"], o.key)  # noqa: E731
+        if ref not in owners or rank(obs) < rank(owners[ref]):
+            owners[ref] = obs
+    return owners
+
+
 def _certificate(obs: Observation) -> list[Component]:
     attrs = obs.attributes
     sig, pub = attrs["signature_algorithm"], attrs["public_key"]
@@ -313,6 +333,9 @@ def build_bom(observations: Sequence[Observation], run: RunInfo) -> Bom:
     bom.metadata.tools.components.add(
         Component(type=ComponentType.APPLICATION, name="cbom", version=__version__))
     bom.metadata.properties.add(_prop("run_id", run.run_id))
+    owners = _key_owners([_primary(g) for g in groups.values()])
+    for ref, owner in owners.items():
+        components[ref].name = f"{components[ref].name} ({_key_label(owner)})"
     for ref, comp in components.items():
         evidence = evidence_obs[ref]
         _decorate(comp, _primary(evidence), evidence)

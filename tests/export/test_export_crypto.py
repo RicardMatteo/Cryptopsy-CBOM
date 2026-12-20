@@ -33,7 +33,7 @@ def test_certificate_with_algorithm_and_public_key():
     assert algo["cryptoProperties"] == {"assetType": "algorithm", "oid": "1.2.840.113549.1.1.11",
                                         "algorithmProperties": {"primitive": "signature"}}
     key = component(doc, key_ref)
-    assert key["name"] == "RSA-2048"
+    assert key["name"] == "RSA-2048 (www.example.test)"
     assert key["cryptoProperties"]["relatedCryptoMaterialProperties"] == {"type": "public-key", "size": 2048}
 
 
@@ -42,7 +42,7 @@ def test_ec_key_records_curve():
     obs = cert_obs(cert, "tls://ec.example.test:443")
     doc = export_doc([obs])
     key = component(doc, f"key:sha256:{obs.attributes['public_key']['spki_sha256']}")
-    assert key["name"] == "EC-256" and props(key)["cbom:key:curve"] == ["secp256r1"]
+    assert key["name"] == "EC-256 (ec.example.test)" and props(key)["cbom:key:curve"] == ["secp256r1"]
 
 
 def test_shared_certificate_is_one_component_with_every_endpoint():   # Review Focus 4
@@ -76,3 +76,48 @@ def test_protocol_with_cipher_suites():
     assert c["cryptoProperties"]["protocolProperties"] == {
         "type": "tls", "version": "TLSv1.2", "cipherSuites": [{"name": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"}]}
     assert props(c)["cbom:tls:starttls"] == ["smtp"]
+
+
+def key_name(doc, obs):
+    return component(doc, f"key:sha256:{obs.attributes['public_key']['spki_sha256']}")["name"]
+
+
+def test_same_type_keys_get_distinct_names():
+    a, _ = make_cert("YE1", key="ec-p256")
+    b, _ = make_cert("YE2", key="ec-p256")
+    oa, ob = cert_obs(a, "tls://a.example.test:443"), cert_obs(b, "tls://b.example.test:443")
+    doc = export_doc([oa, ob])
+    assert (key_name(doc, oa), key_name(doc, ob)) == ("EC-256 (YE1)", "EC-256 (YE2)")
+
+
+def test_key_without_cn_is_named_by_fingerprint():
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from datetime import UTC, datetime, timedelta
+    private = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([])
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(private.public_key())
+            .serial_number(1).not_valid_before(datetime.now(UTC) - timedelta(days=1))
+            .not_valid_after(datetime.now(UTC) + timedelta(days=1)).sign(private, hashes.SHA256()))
+    obs = cert_obs(cert, "tls://x.example.test:443")
+    assert key_name(export_doc([obs]), obs) == f"EC-256 (key {obs.attributes['public_key']['spki_sha256'][:8]})"
+
+
+def test_shared_key_has_one_deterministic_name_whatever_the_order():
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from datetime import UTC, datetime, timedelta
+    first, private = make_cert("zeta", key="ec-p256")
+    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "alpha")])
+    second = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(private.public_key())
+              .serial_number(7).not_valid_before(datetime.now(UTC) - timedelta(days=1))
+              .not_valid_after(datetime.now(UTC) + timedelta(days=1)).sign(private, hashes.SHA256()))
+    o1, o2 = cert_obs(first, "tls://z.example.test:443"), cert_obs(second, "tls://a.example.test:443")
+    names = []
+    for order in ([o1, o2], [o2, o1]):
+        doc = export_doc(order)
+        ref = f"key:sha256:{o1.attributes['public_key']['spki_sha256']}"
+        assert [c["bom-ref"] for c in doc["components"]].count(ref) == 1
+        names.append(key_name(doc, o1))
+    assert names == ["EC-256 (alpha)"] * 2
