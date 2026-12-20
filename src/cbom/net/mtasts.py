@@ -5,7 +5,6 @@ import http.client
 import socket
 import ssl
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from cbom import __version__
@@ -15,7 +14,6 @@ from cbom.net.resolve import NameResolutionError, resolve_absolute
 _PORT = 443
 _PATH = "/.well-known/mta-sts.txt"
 MAX_POLICY_BYTES = 65536
-_CHUNK = 4096
 DEADLINE_FACTOR = 3
 _MODES = {"enforce", "testing", "none"}
 
@@ -31,32 +29,67 @@ class PolicyFetchError(Exception):
     pass
 
 
+class _Deadline:
+    """Time left for the whole exchange, handed out as the timeout of each socket operation."""
+
+    def __init__(self, timeout_s: float):
+        self._timeout_s, self._budget = timeout_s, timeout_s * DEADLINE_FACTOR
+        self._end = time.monotonic() + self._budget
+
+    def next_timeout(self) -> float:
+        left = self._end - time.monotonic()
+        if left <= 0:
+            raise PolicyFetchError(f"policy fetch exceeded {self._budget:g} s")
+        return min(self._timeout_s, left)
+
+
+class _DeadlineSocket(ssl.SSLSocket):
+    """Checks the deadline before every read and write, so a server sending byte by byte
+    (status line, headers or body) cannot outlive it. No thread needed."""
+
+    deadline: _Deadline | None = None
+
+    def recv_into(self, *args, **kwargs):
+        if self.deadline is not None:
+            self.settimeout(self.deadline.next_timeout())
+        return super().recv_into(*args, **kwargs)
+
+    def send(self, *args, **kwargs):
+        if self.deadline is not None:
+            self.settimeout(self.deadline.next_timeout())
+        return super().send(*args, **kwargs)
+
+
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """HTTPS to addresses resolved beforehand; `host` stays the name for SNI, certificate and Host header.
 
     Unlike urllib, http.client knows neither environment proxies nor redirects (RFC 8461 forbids them).
     """
 
-    def __init__(self, host: str, port: int, addresses: tuple[str, ...], timeout_s: float):
-        super().__init__(host, port, timeout=timeout_s, context=ssl.create_default_context())
-        self._addresses = addresses
+    def __init__(self, host: str, port: int, addresses: tuple[str, ...], deadline: _Deadline):
+        context = ssl.create_default_context()
+        context.sslsocket_class = _DeadlineSocket
+        super().__init__(host, port, context=context)
+        self._addresses, self._deadline = addresses, deadline
 
     def connect(self) -> None:
         sock = self._open()
         try:
+            sock.settimeout(self._deadline.next_timeout())  # bounds the handshake as a whole
             self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
         except BaseException:
             sock.close()
             raise
+        self.sock.deadline = self._deadline
 
     def _open(self) -> socket.socket:
-        for index, address in enumerate(self._addresses, 1):
+        error: OSError | None = None
+        for address in self._addresses:
             try:
-                return socket.create_connection((address, self.port), self.timeout)
-            except OSError:
-                if index == len(self._addresses):
-                    raise
-        raise OSError("no address")
+                return socket.create_connection((address, self.port), self._deadline.next_timeout())
+            except OSError as exc:
+                error = exc
+        raise error or OSError("no address")
 
 
 def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
@@ -87,47 +120,37 @@ def parse_mta_sts_policy(text: str) -> MtaStsPolicy:
     return MtaStsPolicy(mode=mode, mx=tuple(mx), max_age=max_age)
 
 
-def _read_bounded(resp, budget: float, clock: Callable[[], float], started: float | None = None) -> bytes:
-    """Read the body (at most MAX_POLICY_BYTES + 1) within `budget` seconds of `started`.
-
-    `read1` returns after one underlying read, so the deadline is checked between every
-    packet. Limit: the deadline is not enforced while response headers are still arriving
-    (the timeout there is per socket operation).
-    """
-    started = clock() if started is None else started
-    body = b""
-    while len(body) <= MAX_POLICY_BYTES:
-        chunk = resp.read1(min(_CHUNK, MAX_POLICY_BYTES + 1 - len(body)))
-        if not chunk:
-            missing = getattr(resp, "length", None)     # what Content-Length still announced
-            if missing:
-                raise PolicyFetchError(f"truncated policy: {missing} bytes missing")
-            break
-        body += chunk
-        if clock() - started > budget:
-            raise PolicyFetchError(f"policy fetch exceeded {budget:g} s")
+def _read_body(resp: http.client.HTTPResponse) -> bytes:
+    """At most MAX_POLICY_BYTES + 1 bytes; a body shorter than its Content-Length is refused."""
+    body = resp.read(MAX_POLICY_BYTES + 1)
+    if resp.length and len(body) <= MAX_POLICY_BYTES:  # what Content-Length still announced
+        raise PolicyFetchError(f"truncated policy: {resp.length} bytes missing")
     return body
 
 
-def fetch_mta_sts_policy(domain: str, timeout_s: float,
-                         clock: Callable[[], float] = time.monotonic) -> str:
+def fetch_mta_sts_policy(domain: str, timeout_s: float) -> str:
+    """Policy text of an approved domain. `timeout_s` bounds each network operation and
+    DEADLINE_FACTOR times that the whole exchange. The system resolver cannot be interrupted:
+    it keeps its own time limit, and what it used is deducted from the deadline."""
     if not is_valid_host(domain):
         raise PolicyFetchError("invalid domain")
     host = f"mta-sts.{domain}"
-    budget = timeout_s * DEADLINE_FACTOR
-    started = clock()
+    deadline = _Deadline(timeout_s)
     conn = None
     try:
-        conn = _PinnedHTTPSConnection(host, _PORT, resolve_absolute(host), timeout_s)
+        conn = _PinnedHTTPSConnection(host, _PORT, resolve_absolute(host), deadline)
         conn.request("GET", _PATH, headers={"User-Agent": f"cbom/{__version__}", "Connection": "close"})
         with conn.getresponse() as resp:
             if resp.status != 200:
                 raise PolicyFetchError(f"HTTP {resp.status}")
-            body = _read_bounded(resp, budget, clock, started)
+            body = _read_body(resp)
     except NameResolutionError as exc:
         raise PolicyFetchError(f"DNS resolution failed: {exc}") from exc
     except http.client.HTTPException as exc:
         raise PolicyFetchError(f"{type(exc).__name__}: {exc}") from exc
+    except TimeoutError as exc:
+        deadline.next_timeout()  # raises the deadline error if that is what ran out
+        raise PolicyFetchError("timed out") from exc
     except (OSError, ValueError) as exc:
         raise PolicyFetchError(str(exc) or type(exc).__name__) from exc
     finally:

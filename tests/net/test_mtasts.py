@@ -1,5 +1,6 @@
 import socket
 import ssl
+import threading
 import time
 
 import pytest
@@ -179,3 +180,71 @@ def test_slow_body_hits_the_deadline(policy_host):
         with pytest.raises(PolicyFetchError, match="policy fetch exceeded 0.6 s"):
             fetch_mta_sts_policy("example.com", 0.2)
         assert time.monotonic() - started < 2
+
+
+def timed_failure(timeout_s, message):
+    started = time.monotonic()
+    with pytest.raises(PolicyFetchError, match=message):
+        fetch_mta_sts_policy("example.com", timeout_s)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("headers", [
+    b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 400,
+    b"HTTP/1.1 100 Continue\r\n\r\n" * 20,
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;" + b"a" * 400])
+def test_slow_headers_hit_the_deadline(policy_host, headers):
+    with policy_host(drip(headers, 0.01)):
+        timed_failure(0.2, "policy fetch exceeded 0.6 s")
+
+
+def test_silence_after_the_request_is_a_timeout(policy_host):
+    with policy_host(lambda sock: sock.recv(1)):
+        timed_failure(0.2, "timed out")
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_stalled_or_dripping_handshake_is_bounded(monkeypatch, slow):
+    SystemResolver(monkeypatch, {HOST + ".": ["127.0.0.1"]})
+    stop = threading.Event()
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def serve():
+            conn, _ = listener.accept()
+            with conn:
+                # Start of a 16 KiB handshake record, one byte at a time.
+                data = b"\x16\x03\x03\x40\x00" + b"\x02" * 1000 if slow else b""
+                for byte in data:
+                    if stop.wait(0.01):
+                        return
+                    try:
+                        conn.sendall(bytes([byte]))
+                    except OSError:
+                        return
+                stop.wait(5)
+        server = threading.Thread(target=serve)
+        server.start()
+        monkeypatch.setattr(mtasts, "_PORT", listener.getsockname()[1])
+        try:
+            timed_failure(0.2, "timed out|exceeded")
+        finally:
+            stop.set()
+            server.join()
+
+
+def test_all_addresses_together_share_the_deadline(monkeypatch):
+    SystemResolver(monkeypatch, {HOST + ".": [f"192.0.2.{i}" for i in range(1, 40)]})
+
+    def unanswered(address, timeout):
+        time.sleep(timeout)
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(mtasts.socket, "create_connection", unanswered)
+    timed_failure(0.1, "policy fetch exceeded 0.3 s")
+
+
+def test_fetch_starts_no_thread(policy_host, monkeypatch):
+    with policy_host(response(POLICY.encode())):
+        started = []
+        start = threading.Thread.start
+        monkeypatch.setattr(threading.Thread, "start", lambda self: (started.append(self.name), start(self)))
+        fetch_mta_sts_policy("example.com", 5.0)
+    assert [n for n in started if "process_request_thread" not in n] == []  # the test server's own
