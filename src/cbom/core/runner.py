@@ -34,7 +34,7 @@ def run_scan(targets: Sequence[Target], collectors: Sequence[Collector], store: 
                 raise
             except Exception as exc:
                 store.append(run_id, undetermined(
-                    AssetKind.SERVICE, f"service:{target.uri}", target.uri, collector.name,
+                    AssetKind.COLLECTOR_ERROR, f"collector-error:{collector.name}:{target.uri}", target.uri, collector.name,
                     f"{collector.name} failed: {type(exc).__name__}: {exc}", ctx.now()))
                 total += 1
                 failed += 1

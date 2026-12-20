@@ -244,6 +244,12 @@ def _undetermined(obs: Observation) -> list[Component]:
         comp = Component(type=ComponentType.APPLICATION, name=obs.target, bom_ref=obs.key)
         comp.properties.add(_prop("asset", "service"))
         return [comp]
+    if obs.kind is AssetKind.COLLECTOR_ERROR:
+        # A collector crash is not a reachability gap: name the collector, keep it out of crypto assets.
+        comp = Component(type=ComponentType.APPLICATION, name=f"{obs.source} on {obs.target}",
+                         bom_ref=obs.key)
+        comp.properties.add(_prop("asset", "collector-error"))
+        return [comp]
     if obs.kind in _UNDETERMINED_ASSET:
         crypto = CryptoProperties(asset_type=_UNDETERMINED_ASSET[obs.kind])
     else:

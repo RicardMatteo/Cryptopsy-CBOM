@@ -24,6 +24,7 @@ class AssetKind(StrEnum):
     PROTOCOL = "protocol"
     MAIL_POLICY = "mail-policy"
     SERVICE = "service"
+    COLLECTOR_ERROR = "collector-error"
     TLS_GROUP = "tls-group"
     DNSSEC_ZONE = "dnssec-zone"
     DNSSEC_KEY = "dnssec-key"

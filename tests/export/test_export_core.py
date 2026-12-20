@@ -55,6 +55,18 @@ def test_undetermined_service_is_an_explicit_component():
     assert props(c)["cbom:undetermined_reason"] == ["connectivity error: timed out"]
 
 
+def test_collector_error_is_an_explicit_component_distinct_from_a_service():
+    uri = "tls://a.example.com:443"
+    obs = undetermined(AssetKind.COLLECTOR_ERROR, f"collector-error:dns.mailpolicy:{uri}", uri,
+                       "dns.mailpolicy", "dns.mailpolicy failed: ValueError: boom", T0)
+    c = component(export_doc([obs]), f"collector-error:dns.mailpolicy:{uri}")
+    assert c["name"] == f"dns.mailpolicy on {uri}" and c["type"] == "application"
+    assert "cryptoProperties" not in c
+    assert props(c)["cbom:asset"] == ["collector-error"]
+    assert props(c)["cbom:status"] == ["undetermined"]
+    assert props(c)["cbom:undetermined_reason"] == ["dns.mailpolicy failed: ValueError: boom"]
+
+
 def test_undetermined_certificate_stays_schema_valid():
     obs = undetermined(AssetKind.CERTIFICATE, "cert:unknown:www.example.com:443", "tls://www.example.com:443",
                        "tls.scanner", "scan command error: timeout", T0)

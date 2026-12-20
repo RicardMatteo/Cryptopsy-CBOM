@@ -39,8 +39,8 @@ def test_collector_failure_becomes_undetermined_and_scan_continues(store):
     summary = run_scan([A, B], [spy], store, run.run_id, make_ctx([A, B]), pacer)
     assert summary == ScanSummary(observations=2, undetermined=1)
     failed, ok = store.observations(run.run_id)
-    assert failed.kind is AssetKind.SERVICE and failed.determined is False
-    assert failed.key == "service:tls://a.example.com:443"
+    assert failed.kind is AssetKind.COLLECTOR_ERROR and failed.determined is False
+    assert failed.key == "collector-error:spy:tls://a.example.com:443"
     assert "spy" in failed.attributes["reason"] and "boom" in failed.attributes["reason"]
     assert ok.key == "protocol:b.example.com"
     assert pacer.calls == 2
@@ -74,3 +74,20 @@ def test_undetermined_observations_yielded_by_collectors_are_counted(store):
     run = store.start_run("t", T0)
     summary = run_scan([A], [GapCollector()], store, run.run_id, make_ctx([A]), CountingPacer())
     assert summary == ScanSummary(observations=1, undetermined=1)
+
+
+def test_failing_dns_type_collector_does_not_invent_a_service_gap(store):
+    class Crashing:
+        name, kinds = "dns.crash", {"tls": False}
+        def collect(self, target, ctx):
+            raise ValueError("bad rrset")
+            yield
+    run = store.start_run("t", T0)
+    summary = run_scan([A], [Crashing(), SpyCollector()], store, run.run_id, make_ctx([A]), CountingPacer())
+    assert summary == ScanSummary(observations=2, undetermined=1)
+    obs = store.observations(run.run_id)
+    assert not any(o.key.startswith("service:") for o in obs)
+    err = next(o for o in obs if o.kind is AssetKind.COLLECTOR_ERROR)
+    assert err.key == "collector-error:dns.crash:tls://a.example.com:443"
+    assert err.attributes["reason"] == "dns.crash failed: ValueError: bad rrset"
+    assert any(o.key == "protocol:a.example.com" for o in obs)
