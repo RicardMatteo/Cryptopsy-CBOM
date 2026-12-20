@@ -3,7 +3,7 @@ import argparse
 import signal
 import sqlite3
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -194,6 +194,19 @@ def _export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _between(number: type[int] | type[float], low: int, high: int) -> Callable[[str], float]:
+    def parse(text: str) -> float:
+        try:
+            value = number(text)
+        except ValueError:
+            value = None
+        if value is None or not low <= value <= high:  # nan fails every comparison
+            kind = "a whole number" if number is int else "a number"
+            raise argparse.ArgumentTypeError(f"must be {kind} between {low} and {high}, not '{text}'")
+        return value
+    return parse
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cbom", description="Cryptographic inventory (CycloneDX 1.6 CBOM).")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -209,8 +222,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("targets", type=Path, metavar="TARGETS_FILE")
     p.add_argument("--db", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--interval", type=float, default=2.0, help="seconds between targets (default 2)")
-    p.add_argument("--timeout", type=int, default=5, help="network timeout in seconds (default 5)")
+    p.add_argument("--interval", type=_between(float, 0, 3600), default=2.0,
+                   help="seconds between targets, 0 to 3600 (default 2)")
+    p.add_argument("--timeout", type=_between(int, 1, 300), default=5,
+                   help="network timeout in seconds, 1 to 300 (default 5)")
     p.set_defaults(func=_scan)
 
     p = sub.add_parser("export", help="regenerate the CBOM from stored observations")
@@ -222,10 +237,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _parser()
-    args = parser.parse_args(argv)
-    if args.command == "scan" and (args.interval < 0 or args.timeout <= 0):
-        parser.error("--interval must be >= 0 and --timeout > 0")
+    args = _parser().parse_args(argv)
     try:
         return args.func(args)
     except sqlite3.Error as err:

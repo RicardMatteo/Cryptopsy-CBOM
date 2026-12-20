@@ -521,3 +521,26 @@ def test_damaged_row_is_one_error_line_and_keeps_the_previous_output(tmp_path, c
     row = f"run {OLD_RUN}" if table == "runs" else "observation 1"
     assert one_error_line(capsys).startswith(f"error: database {db}: damaged {row}: ")
     assert out.read_text() == "previous"
+
+
+@pytest.mark.parametrize("option,value,bounds", [
+    *[("--interval", v, "0 and 3600") for v in ("-1", "nan", "inf", "1e400", "3601", "x")],
+    *[("--timeout", v, "1 and 300") for v in ("0", "-1", "301", "2.5", "nan")]])
+def test_option_out_of_bounds_is_refused_before_anything_is_removed(tmp_path, no_scan, capsys, option, value, bounds):
+    targets, db, out = tmp_path / "targets.txt", tmp_path / "m.sqlite", tmp_path / "c.json"
+    targets.write_text(THREE)
+    out.write_text("previous")
+    with pytest.raises(SystemExit) as stop:
+        main(["scan", str(targets), "--db", str(db), "--output", str(out), option, value])
+    assert stop.value.code == 2
+    assert f"argument {option}: must be " in (err := capsys.readouterr().err)
+    assert f"between {bounds}, not '{value}'" in err
+    assert out.read_text() == "previous" and not db.exists()
+
+
+@pytest.mark.parametrize("interval,timeout", [("0", "1"), ("3600", "300")])
+def test_option_bounds_are_included(interval, timeout):
+    from cbom.cli import _parser
+    args = _parser().parse_args(["scan", "t", "--db", "d", "--output", "o",
+                                 "--interval", interval, "--timeout", timeout])
+    assert (args.interval, args.timeout) == (float(interval), int(timeout))

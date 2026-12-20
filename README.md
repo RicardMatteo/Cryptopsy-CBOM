@@ -73,8 +73,8 @@ Un fichier invalide donne le code retour 2 et le numéro de la ligne en cause. P
 cbom scan targets.txt --db client.sqlite --output cbom.json
 ```
 
-- `--interval` : secondes entre deux cibles (défaut 2).
-- `--timeout` : délai réseau en secondes (défaut 5).
+- `--interval` : secondes entre deux cibles, de 0 à 3600 (défaut 2).
+- `--timeout` : délai réseau en secondes, entier de 1 à 300 (défaut 5).
 - Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
 - Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles. U et P comptent des observations parmi les N. S'il reste des cibles non terminées, elles sont comptées à part : `N observations (U undetermined), M targets not completed -> cbom.json`.
 
