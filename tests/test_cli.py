@@ -407,6 +407,22 @@ def test_output_never_overwrites_an_input(tmp_path, monkeypatch, no_scan, capsys
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+@pytest.mark.parametrize("command", ["scan", "export"])
+@pytest.mark.parametrize("db", ["m.sqlite", "link"])
+def test_output_is_never_a_working_file_of_the_database(tmp_path, monkeypatch, no_scan, capsys, command, suffix, db):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "targets.txt").write_text(THREE)
+    ObservationStore(tmp_path / "m.sqlite").close()
+    (tmp_path / "link").symlink_to("m.sqlite")
+    output = tmp_path / f"m.sqlite{suffix}"  # SQLite puts it beside the real file
+    output.write_bytes(b"")
+    args = ["scan", "targets.txt"] if command == "scan" else ["export"]
+    assert main([*args, "--db", db, "--output", str(output)]) == 2
+    assert one_error_line(capsys) == f"error: output {output} is reserved for the database"
+    assert output.exists()
+
+
 def test_output_that_cannot_be_written_is_one_error_line(tmp_path, monkeypatch, capsys):
     make_old_database(tmp_path / "m.sqlite")
 

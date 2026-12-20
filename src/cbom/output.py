@@ -5,6 +5,9 @@ import stat
 from pathlib import Path
 
 
+_SQLITE_SUFFIXES = ("-journal", "-wal", "-shm")  # files SQLite keeps beside a database
+
+
 class OutputError(Exception):
     pass
 
@@ -50,6 +53,8 @@ def output_error(path: Path, *inputs: Path) -> str | None:
         return message
     if path.resolve() in [p.resolve() for p in inputs]:
         return f"error: output {path} is also an input of the command"
+    if path.resolve() in [Path(f"{p.resolve()}{suffix}") for p in inputs for suffix in _SQLITE_SUFFIXES]:
+        return f"error: output {path} is reserved for the database"
     if not _is_special(path) and not os.access(path.resolve().parent, os.W_OK | os.X_OK):
         return f"error: output directory {path.resolve().parent} is not writable"
     return None
