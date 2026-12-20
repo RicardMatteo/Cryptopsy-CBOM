@@ -21,7 +21,7 @@ python3 -m venv .venv
 .venv/bin/pip install -c requirements.lock -e '.[dev]'
 ```
 
-Python 3.11 ou plus. OpenSSL 3.5 ou plus est nécessaire pour détecter les groupes hybrides ML-KEM (`python -c "import ssl; print(ssl.OPENSSL_VERSION)"`). Avec une version plus ancienne, ces groupes ne seront pas vus. Les versions testées sont notées en tête de `requirements.lock`.
+Python 3.11 ou plus. Le moteur de scan TLS embarque son propre OpenSSL : la détection des groupes hybrides ML-KEM ne dépend pas de la version installée sur le poste. Seul un test local demande OpenSSL 3.5 ou plus ; il est sauté sinon. Les versions testées sont notées en tête de `requirements.lock`.
 
 ## Utilisation
 
