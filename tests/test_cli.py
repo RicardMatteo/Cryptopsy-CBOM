@@ -544,3 +544,16 @@ def test_option_bounds_are_included(interval, timeout):
     args = _parser().parse_args(["scan", "t", "--db", "d", "--output", "o",
                                  "--interval", interval, "--timeout", timeout])
     assert (args.interval, args.timeout) == (float(interval), int(timeout))
+
+
+def test_missing_database_exit_codes_are_those_of_the_readme(tmp_path, monkeypatch, capsys):
+    """scan creates the file but not its directory (2); export needs an existing database (1)."""
+    collecting(monkeypatch, lambda target: None)
+    (tmp_path / "t").write_text(THREE)
+
+    def run(*args, db):
+        return main([*args, "--db", str(db), "--output", str(tmp_path / "c.json")])
+    new, nowhere = tmp_path / "new.sqlite", tmp_path / "nope" / "m.sqlite"
+    assert [run("export", db=db) for db in (new, nowhere)] == [1, 1] and not new.exists()
+    assert run("scan", str(tmp_path / "t"), "--interval", "0", db=nowhere) == 2
+    assert run("scan", str(tmp_path / "t"), "--interval", "0", db=new) == 0 and new.is_file()
