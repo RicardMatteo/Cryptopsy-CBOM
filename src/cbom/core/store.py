@@ -91,10 +91,14 @@ class ObservationStore:
 
         mode=rw rather than mode=ro: a scan killed in the middle of a write leaves a journal that
         SQLite must be allowed to roll back before reading. query_only refuses any write of ours.
+
+        Everything is read in one transaction, so a scan going on is seen at a single point in time.
+        That scan cannot commit meanwhile: read what is needed, then close.
         """
         store = cls.__new__(cls)
         store._con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
         store._con.execute("PRAGMA query_only = ON")
+        store._con.execute("BEGIN")
         return store
 
     def start_run(self, targets_text: str, started_at: datetime) -> RunInfo:

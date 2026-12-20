@@ -150,3 +150,22 @@ def test_read_only_open_recovers_a_database_left_by_a_power_loss(tmp_path):
     assert [r.run_id for r in recovered.runs()] == [run_id]
     assert [o.key for o in recovered.observations(run_id)] == ["k1"]
     recovered.close()
+
+
+def test_read_only_store_sees_one_state_while_a_scan_goes_on(tmp_path):
+    store, run_id = planned_store(tmp_path, A, B)
+    store.complete_target(run_id, A, T0)
+    store.close()
+    reader = ObservationStore.open_read_only(tmp_path / "m.sqlite")
+    assert reader.observations(run_id) == []
+    # The scan ends now: it must wait for the reader or stay invisible to it, never be half seen.
+    scan = sqlite3.connect(tmp_path / "m.sqlite", timeout=0)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        with scan:
+            scan.execute("INSERT INTO target_completions VALUES (?, ?, ?)", (run_id, B, T0.isoformat()))
+            scan.execute("INSERT INTO run_completions VALUES (?, ?)", (run_id, T0.isoformat()))
+    assert reader.run_state(run_id) == RunState(RunStatus.INCOMPLETE, planned=2, missing=(B,))
+    reader.close()
+    with scan:
+        scan.execute("INSERT INTO target_completions VALUES (?, ?, ?)", (run_id, B, T0.isoformat()))
+    scan.close()

@@ -13,10 +13,11 @@ from cbom.collectors.mailpolicy import MailPolicyCollector
 from cbom.collectors.mtasts import MtaStsCollector
 from cbom.collectors.tls import TlsCollector
 from cbom.core.collector import Collector, CollectorContext, kinds_of
+from cbom.core.model import Observation
 from cbom.core.pacing import Pacer, ScanSettings
 from cbom.core.runner import run_scan
 from cbom.core.scope import ScopeGuard, TargetsFileError, is_valid_host, normalize_host, parse_targets_file
-from cbom.core.store import ObservationStore, RunInfo, RunStatus
+from cbom.core.store import ObservationStore, RunInfo, RunState, RunStatus
 from cbom.discover import discover, render_targets_file
 from cbom.export.cyclonedx import build_bom, to_json
 from cbom.net.crtsh import fetch_ct_names
@@ -44,10 +45,9 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> tuple[int, str]:
+def _write_cbom(observations: Sequence[Observation], run: RunInfo, state: RunState,
+                output: Path) -> tuple[int, str]:
     """Write the CBOM; return (stored observations, gaps as text), unfinished targets being undetermined."""
-    observations = store.observations(run.run_id)
-    state = store.run_state(run.run_id)
     output.write_text(to_json(build_bom(observations, run, state)), encoding="utf-8")
     undetermined = sum(not o.determined for o in observations) + len(state.missing)
     return len(observations), _gaps_text(undetermined, sum(bool(o.partial_gaps) for o in observations))
@@ -57,8 +57,7 @@ def _gaps_text(undetermined: int, partial: int) -> str:
     return f"{undetermined} undetermined" + (f", {partial} partial" if partial else "")
 
 
-def _targets_done(store: ObservationStore, run: RunInfo) -> str:
-    state = store.run_state(run.run_id)
+def _targets_done(state: RunState) -> str:
     return f"{state.planned - len(state.missing)}/{state.planned} targets completed"
 
 
@@ -125,12 +124,14 @@ def _scan(args: argparse.Namespace) -> int:
         try:
             run_scan(targets_file.targets, collectors, store, run.run_id, ctx, Pacer(settings.interval_s),
                      progress=_print_progress)
-            count, gaps = _write_cbom(store, run, args.output)
+            count, gaps = _write_cbom(store.observations(run.run_id), run, store.run_state(run.run_id),
+                                      args.output)
         except KeyboardInterrupt:
             # What was collected is kept and the CBOM names what is missing. A second Ctrl-C is not caught.
             code = EXIT_INTERRUPTED
-            print(f"scan interrupted: {_targets_done(store, run)}", file=sys.stderr, flush=True)
-            count, gaps = _write_cbom(store, run, args.output)
+            state = store.run_state(run.run_id)
+            print(f"scan interrupted: {_targets_done(state)}", file=sys.stderr, flush=True)
+            count, gaps = _write_cbom(store.observations(run.run_id), run, state, args.output)
     finally:
         store.close()
     print(f"{count} observations ({gaps}) -> {args.output}")
@@ -161,14 +162,14 @@ def _export(args: argparse.Namespace) -> int:
             if run is None:
                 print(f"unknown run {args.run} in {args.db}", file=sys.stderr)
                 return EXIT_USAGE
-        status = store.run_state(run.run_id).status
-        if status is RunStatus.INCOMPLETE:
-            print(f"warning: run {run.run_id} is incomplete: {_targets_done(store, run)}", file=sys.stderr)
-        elif status is RunStatus.UNKNOWN:
-            print(f"warning: run {run.run_id} has no completion record: targets may be missing", file=sys.stderr)
-        count, gaps = _write_cbom(store, run, args.output)
+        observations, state = store.observations(run.run_id), store.run_state(run.run_id)
     finally:
-        store.close()
+        store.close()  # before the slow part: a scan in progress waits for this
+    if state.status is RunStatus.INCOMPLETE:
+        print(f"warning: run {run.run_id} is incomplete: {_targets_done(state)}", file=sys.stderr)
+    elif state.status is RunStatus.UNKNOWN:
+        print(f"warning: run {run.run_id} has no completion record: targets may be missing", file=sys.stderr)
+    count, gaps = _write_cbom(observations, run, state, args.output)
     print(f"{count} observations ({gaps}) -> {args.output}")
     return 0
 

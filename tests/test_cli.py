@@ -9,7 +9,7 @@ from cbom.core.store import ObservationStore
 from cbom.export.validate import validate_cbom
 from cbom.net.crtsh import CtResult
 from helpers.certs import make_leaf_pem
-from helpers.factories import make_observation
+from helpers.factories import T0, make_observation
 from helpers.fakes import FakeResolver, ok
 from helpers.olddb import OLD_RUN, make_old_database
 from helpers.servers import free_port, serve
@@ -330,3 +330,41 @@ def test_output_that_is_a_directory_is_refused_before_any_work(tmp_path, no_scan
     assert main([*args, "--output", str(out)]) == 2
     assert one_error_line(capsys) == f"error: output {out} is a directory"
     assert not db.exists()
+
+
+def test_export_during_a_scan_is_one_snapshot_and_frees_the_database_before_writing(tmp_path, monkeypatch):
+    import sqlite3
+    import cbom.cli as cli
+    db, out, uri = tmp_path / "m.sqlite", tmp_path / "e.json", "tls://localhost:1"
+    store = ObservationStore(db)
+    run_id = store.start_run("t", T0).run_id
+    store.plan_targets(run_id, [uri])
+    store.close()
+
+    def scan_ends(timeout):
+        con = sqlite3.connect(db, timeout=timeout)
+        try:
+            with con:
+                con.execute("INSERT INTO target_completions VALUES (?, ?, ?)", (run_id, uri, T0.isoformat()))
+                con.execute("INSERT INTO run_completions VALUES (?, ?)", (run_id, T0.isoformat()))
+            return True
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            con.close()
+    real_read, real_json, ended = ObservationStore.observations, cli.to_json, []
+
+    def read_then_scan_ends(self, run):
+        result = real_read(self, run)
+        ended.append(scan_ends(timeout=0))
+        return result
+
+    def json_then_scan_ends(bom):
+        ended.append(scan_ends(timeout=0))
+        return real_json(bom)
+    monkeypatch.setattr(ObservationStore, "observations", read_then_scan_ends)
+    monkeypatch.setattr("cbom.cli.to_json", json_then_scan_ends)
+    assert main(["export", "--db", str(db), "--output", str(out)]) == 0
+    assert run_status(out) == ["incomplete"]
+    assert [c["name"] for c in json.loads(out.read_text())["components"]] == [uri]
+    assert ended == [False, True]  # a running scan is held up by the reading only, not by the export
