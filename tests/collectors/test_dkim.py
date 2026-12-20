@@ -18,8 +18,15 @@ PROTON_MX = {("example.com", "MX"): ok("mail.protonmail.ch", "mailsec.protonmail
 PROTON_CNAME = "protonmail.domainkey.d1.domains.proton.ch"
 
 
+PROBE = "probe0000"
+
+
+def collector(resolver):
+    return DkimCollector(resolver, probe_label=lambda: PROBE)
+
+
 def collect(table):
-    return {o.key: o for o in DkimCollector(FakeResolver(table)).collect(DOMAIN, make_ctx([DOMAIN]))}
+    return {o.key: o for o in collector(FakeResolver(table)).collect(DOMAIN, make_ctx([DOMAIN]))}
 
 
 def test_selectors_follow_the_mx_provider():
@@ -62,13 +69,13 @@ def test_wildcard_apex_txt_is_not_a_dkim_key():                        # Review 
 def test_no_selector_found_is_undetermined_with_probed_list():
     resolver = FakeResolver({**PROTON_MX, ("dkim._domainkey.example.com", "TXT"): DnsAnswer(
         DnsStatus.ERROR, error="timed out")})
-    (gap,) = DkimCollector(resolver).collect(DOMAIN, make_ctx([DOMAIN]))
+    (gap,) = collector(resolver).collect(DOMAIN, make_ctx([DOMAIN]))
     assert gap.kind is AssetKind.DKIM_KEY
     assert gap.attributes["reason"] == (
         "no DKIM key at known selectors (probed: protonmail, protonmail2, protonmail3, "
         "default, dkim, mail, k1, s1, s2); DNS errors on: dkim")
     assert [q for q in resolver.queries if q[1] == "TXT"] == [
-        (f"{s}._domainkey.example.com", "TXT") for s in selectors_for(["mail.protonmail.ch"])]
+        (f"{s}._domainkey.example.com", "TXT") for s in [PROBE, *selectors_for(["mail.protonmail.ch"])]]
 
 
 def test_unparseable_key_is_undetermined():
@@ -117,3 +124,34 @@ def test_mx_lookup_error_falls_back_to_generic_selectors_and_is_reported():
     found = collect({("example.com", "MX"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL"),
                      ("mail._domainkey.example.com", "TXT"): ok(f"v=DKIM1; k=ed25519; p={ED_P}")})
     assert list(found) == ["dkim:example.com:mail"]
+
+
+def test_wildcard_dkim_record_does_not_confirm_selectors():
+    record = f"v=DKIM1; k=rsa; p={RSA_P}"
+    table = {(f"{s}._domainkey.example.com", "TXT"): ok(record) for s in [PROBE, *GENERIC_SELECTORS]}
+    (gap,) = collect(table).values()
+    assert gap.key == "dkim:example.com:unknown-selectors" and gap.determined is False
+    assert gap.attributes["reason"] == "wildcard DKIM record: selectors cannot be confirmed"
+
+
+def test_selector_with_its_own_record_survives_a_wildcard():
+    wild = f"v=DKIM1; k=rsa; p={RSA_P}"
+    own = f"v=DKIM1; k=ed25519; p={ED_P}"
+    table = {(f"{s}._domainkey.example.com", "TXT"): ok(wild) for s in [PROBE, *GENERIC_SELECTORS]}
+    table[("mail._domainkey.example.com", "TXT")] = ok(own)
+    found = collect(table)
+    assert found["dkim:example.com:mail"].attributes["algorithm"] == "Ed25519"
+    assert not any(k.endswith(":default") for k in found)
+
+
+def test_probe_error_behaves_as_before():
+    record = f"v=DKIM1; k=rsa; p={RSA_P}"
+    found = collect({(f"{PROBE}._domainkey.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out"),
+                     ("default._domainkey.example.com", "TXT"): ok(record)})
+    assert list(found) == ["dkim:example.com:default"]
+
+
+def test_default_probe_label_is_random():
+    from cbom.collectors.dkim import _default_probe_label
+    a, b = _default_probe_label(), _default_probe_label()
+    assert a != b and a.startswith("cbom-probe-") and len(a) == len("cbom-probe-") + 16
