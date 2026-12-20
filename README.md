@@ -113,7 +113,7 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
 | `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
 
-Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui n'accepte que TLS 1.3 ne montre que son certificat par défaut, et rien dans le CBOM ne signale l'autre.
+Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui n'accepte que TLS 1.3 ne montre que son certificat par défaut ; ce certificat porte alors `cbom:partial_gap` = `cert: other certificates not checked (TLS 1.3 only)`.
 
 Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Si la recherche d'un wildcard `*._domainkey` échoue, les clés trouvées sont gardées avec une confiance `medium` et un `cbom:partial_gap` : leur sélecteur n'est pas confirmé. Plusieurs enregistrements SPF (ou DMARC) pour un même domaine donnent un composant undetermined (`multiple v=spf1 records`) : aucune politique ne s'applique, les enregistrements trouvés sont dans `cbom:mail:record`. De même, plusieurs enregistrements DKIM différents à un même sélecteur donnent `multiple DKIM records` pour ce sélecteur, avec les enregistrements dans `cbom:dkim:record`.
 
