@@ -81,19 +81,19 @@ class DkimCollector:
         self._resolver = resolver
         self._probe_label = probe_label
 
-    def _wildcard_record(self, domain: str) -> str | None:
-        """Record served for a random selector (a `*._domainkey` wildcard), None if none or on error."""
+    def _wildcard_record(self, domain: str) -> tuple[str | None, str | None]:
+        """(record served for a random selector, i.e. a `*._domainkey` wildcard, lookup error)."""
         answer = self._resolver.query(f"{self._probe_label()}._domainkey.{domain}", "TXT")
-        if answer.status is not DnsStatus.OK:
-            return None
-        return next((txt for txt in answer.records if parse_dkim_record(txt) is not None), None)
+        if answer.status is DnsStatus.ERROR:
+            return None, answer.error or "unknown error"
+        return next((txt for txt in answer.records if parse_dkim_record(txt) is not None), None), None
 
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
         domain = normalize_host(target.host)
         mx = self._resolver.query(domain, "MX")
         selectors = selectors_for(list(mx.records) if mx.status is DnsStatus.OK else [])
-        wildcard = self._wildcard_record(domain)
+        wildcard, wildcard_error = self._wildcard_record(domain)
         out: list[Observation] = []
         errored: list[str] = []
         wildcarded = False
@@ -113,16 +113,21 @@ class DkimCollector:
                     out.append(self._key(target, ctx, domain, selector, txt, tags,
                                          answer.canonical_name))
                     break
-        if out and not wildcarded:
+        if out and not wildcarded and wildcard_error is None:
             return out
-        reason = ("wildcard DKIM record: selectors cannot be confirmed" if wildcarded
-                  else f"no DKIM key at known selectors (probed: {', '.join(selectors)})")
+        reasons = []
+        if wildcarded:
+            reasons.append("wildcard DKIM record: selectors cannot be confirmed")
+        elif not out:
+            reasons.append(f"no DKIM key at known selectors (probed: {', '.join(selectors)})")
+        if wildcard_error is not None:
+            reasons.append(f"wildcard check failed: {wildcard_error}")
         if errored:
-            reason += f"; DNS errors on: {', '.join(errored)}"
+            reasons.append(f"DNS errors on: {', '.join(errored)}")
         if mx.status is DnsStatus.ERROR:
-            reason += f"; MX lookup failed: {mx.error}"
+            reasons.append(f"MX lookup failed: {mx.error}")
         gap = undetermined(AssetKind.DKIM_KEY, f"dkim:{domain}:unknown-selectors",
-                           target.uri, SOURCE, reason, ctx.now())
+                           target.uri, SOURCE, "; ".join(reasons), ctx.now())
         return [*out, gap]
 
     def _key(self, target, ctx, domain, selector, record, tags, cname) -> Observation:

@@ -144,11 +144,17 @@ def test_selector_with_its_own_record_survives_a_wildcard():
     assert not any(k.endswith(":default") for k in found)
 
 
-def test_probe_error_behaves_as_before():
+def test_probe_error_keeps_the_keys_and_reports_the_unchecked_wildcard():
     record = f"v=DKIM1; k=rsa; p={RSA_P}"
-    found = collect({(f"{PROBE}._domainkey.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out"),
-                     ("default._domainkey.example.com", "TXT"): ok(record)})
-    assert list(found) == ["dkim:example.com:default"]
+    probe_error = {(f"{PROBE}._domainkey.example.com", "TXT"): DnsAnswer(DnsStatus.ERROR, error="timed out")}
+    found = collect({**probe_error, ("default._domainkey.example.com", "TXT"): ok(record)})
+    assert list(found) == ["dkim:example.com:default", "dkim:example.com:unknown-selectors"]
+    gap = found["dkim:example.com:unknown-selectors"]
+    assert found["dkim:example.com:default"].determined and not gap.determined
+    assert gap.attributes["reason"] == "wildcard check failed: timed out"
+    (gap,) = collect(probe_error).values()
+    assert gap.attributes["reason"].startswith("no DKIM key at known selectors (probed: ")
+    assert gap.attributes["reason"].endswith("); wildcard check failed: timed out")
 
 
 def test_default_probe_label_is_random():
