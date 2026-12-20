@@ -169,3 +169,33 @@ def test_read_only_store_sees_one_state_while_a_scan_goes_on(tmp_path):
     with scan:
         scan.execute("INSERT INTO target_completions VALUES (?, ?, ?)", (run_id, B, T0.isoformat()))
     scan.close()
+
+
+REPLACEMENTS = [
+    ("runs", "INSERT OR REPLACE INTO runs SELECT run_id, started_at, 'forged' FROM runs"),
+    ("runs", "INSERT OR REPLACE INTO runs (rowid, run_id, started_at, targets_text) VALUES (1, 'new', 'x', 'x')"),
+    ("observations", "REPLACE INTO observations SELECT id, run_id, kind, 'forged', target, source, method, confidence,"
+                     " observed_at, determined, weak, attributes_json FROM observations"),
+    ("run_targets", "REPLACE INTO run_targets (rowid, run_id, target) VALUES (1, 'x', 'forged')"),
+    ("run_targets", "REPLACE INTO run_targets SELECT * FROM run_targets"),
+    ("target_completions", "REPLACE INTO target_completions SELECT run_id, target, 'forged' FROM target_completions"),
+    ("run_completions", "REPLACE INTO run_completions SELECT run_id, 'forged' FROM run_completions")]
+
+
+@pytest.mark.parametrize("table,sql", REPLACEMENTS)
+@pytest.mark.parametrize("upgraded", [False, True])
+def test_rows_cannot_be_replaced(tmp_path, table, sql, upgraded):
+    if upgraded:
+        make_old_database(tmp_path / "m.sqlite")
+    store, run_id = planned_store(tmp_path, A)
+    for key in ("k1", "k2"):  # appending still works, the id being chosen by SQLite
+        store.append(run_id, make_observation(key=key))
+    store.complete_target(run_id, A, T0)
+    store.finish_run(run_id, T0)
+    store.close()
+    con = sqlite3.connect(tmp_path / "m.sqlite")
+    before = con.execute(f"SELECT rowid, * FROM {table}").fetchall()
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        con.execute(sql)
+    assert before and con.execute(f"SELECT rowid, * FROM {table}").fetchall() == before
+    con.close()

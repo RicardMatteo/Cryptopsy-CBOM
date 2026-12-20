@@ -49,12 +49,26 @@ CREATE TABLE IF NOT EXISTS run_completions (
 );
 """
 
+_KEYS = {
+    "runs": ("run_id",), "observations": ("id",), "run_targets": ("run_id", "target"),
+    "target_completions": ("run_id", "target"), "run_completions": ("run_id",),
+}
+
 _TRIGGERS = "".join(
     f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table}
         BEGIN SELECT RAISE(ABORT, 'append-only'); END;
     """
-    for table in ("runs", "observations", "run_targets", "target_completions", "run_completions")
+    for table in _KEYS
     for op in ("UPDATE", "DELETE")
+) + "".join(
+    # INSERT OR REPLACE deletes the conflicting row without firing the DELETE trigger.
+    # A rowid left to SQLite reads as -1 here, which no row has.
+    f"""CREATE TRIGGER IF NOT EXISTS {table}_no_replace BEFORE INSERT ON {table}
+        WHEN EXISTS (SELECT 1 FROM {table} WHERE rowid = NEW.rowid
+                     OR ({" AND ".join(f"{column} = NEW.{column}" for column in columns)}))
+        BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+    """
+    for table, columns in _KEYS.items()
 )
 
 
