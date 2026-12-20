@@ -37,7 +37,7 @@ cbom discover example.com --output targets.txt
 
 Plusieurs domaines possibles. Options : `--no-subdomains` (pas de recherche crt.sh), `--force` (écraser le fichier existant). Les avertissements (crt.sh injoignable, par exemple) sont affichés sur stderr et repris en commentaire dans le fichier.
 
-Wildcard DNS : `discover` résout un libellé aléatoire sous chaque domaine (une requête DNS passive). S'il répond, un avertissement est émis (tout nom résout, les noms crt.sh peuvent être morts) et les noms qui pointent vers la même adresse que ce libellé reçoivent la mention `# crt.sh, same address as wildcard`. Ils restent proposés (des services réels partagent souvent cette adresse) : à vérifier avant le scan.
+Wildcard DNS : `discover` résout un libellé aléatoire sous chaque domaine (deux requêtes DNS passives, A et AAAA). S'il répond, un avertissement est émis (tout nom résout, les noms crt.sh peuvent être morts) et les noms qui pointent vers la même adresse que ce libellé reçoivent la mention `# crt.sh, same address as wildcard`. Ils restent proposés (des services réels partagent souvent cette adresse) : à vérifier avant le scan.
 
 ### 2. Relecture du fichier de cibles
 
@@ -63,7 +63,7 @@ imap imap.example.com:143      # SRV example.com
 - La ligne `tls mta-sts.<domaine>:443` est proposée si ce nom résout. Elle doit être présente (non commentée) pour que la politique MTA-STS soit téléchargée ; sinon le mode MTA-STS est `undetermined` (raison : cible non approuvée).
 - `#` commence un commentaire. Les doublons sont ignorés.
 
-Un fichier invalide donne le numéro de ligne et le code retour 2.
+Un fichier invalide donne le code retour 2 et le numéro de la ligne en cause. Pas de numéro quand l'erreur ne tient pas à une ligne : aucun `scope`, aucune cible approuvée, fichier non UTF-8.
 
 ### 3. Scan
 
@@ -89,7 +89,7 @@ cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 
 L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
-Codes retour : 0 succès, 1 erreur d'usage (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue), 2 entrée invalide (domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie ou de base inexistant, sortie qui est un dossier), 130 scan interrompu par Ctrl-C (CBOM incomplet écrit).
+Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie ou de base inexistant, sortie qui est un dossier), 130 scan interrompu par Ctrl-C (CBOM incomplet écrit).
 
 ## Lire le CBOM
 
