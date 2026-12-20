@@ -311,6 +311,9 @@ def _decorate(comp: Component, primary: Observation, evidence: Sequence[Observat
         comp.properties.add(_prop("undetermined_reason", str(primary.attributes.get("reason", ""))))
         if primary.attributes.get("detail"):
             comp.properties.add(_prop("undetermined_detail", str(primary.attributes["detail"])))
+    if comp.bom_ref.value == primary.key:  # not on the algorithm or key derived from it
+        for gap in primary.partial_gaps:
+            comp.properties.add(_prop("partial_gap", gap))
     comp.properties.add(_prop("provenance:method", primary.method.value))
     comp.properties.add(_prop("provenance:confidence", confidence.value))
     for source in sorted({o.source for o in evidence}):

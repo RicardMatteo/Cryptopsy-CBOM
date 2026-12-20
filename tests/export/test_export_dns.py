@@ -163,3 +163,21 @@ def test_mta_sts_mode_is_explicitly_undetermined_without_policy():
     p = props(component(export_doc([mta_sts(sts_policy=None, sts_policy_reason=reason)]), "mta-sts:example.com"))
     assert p["cbom:mtasts:mode"] == ["undetermined"] and p["cbom:mtasts:mode_reason"] == [reason]
     assert p["cbom:status"] == ["determined"]
+
+
+def test_partial_gap_is_exported_on_the_component_that_has_it():
+    obs = make_observation(
+        kind=AssetKind.DNSSEC_ZONE, key="dnssec:example.com", target="dns://example.com", source="dns.dnssec",
+        attributes={"domain": "example.com", "present": True, "ds_records": None,
+                    "gaps": ["dnssec:ds_status: DNS error: timed out"]})
+    p = props(component(export_doc([obs]), "dnssec:example.com"))
+    assert p["cbom:status"] == ["determined"]
+    assert p["cbom:partial_gap"] == ["dnssec:ds_status: DNS error: timed out"]
+
+
+def test_observation_without_gaps_attribute_has_no_partial_gap_property():  # older databases
+    obs = make_observation(
+        kind=AssetKind.DNSSEC_ZONE, key="dnssec:example.com", target="dns://example.com", source="dns.dnssec",
+        attributes={"domain": "example.com", "present": True, "ds_records": None})
+    p = props(component(export_doc([obs]), "dnssec:example.com"))
+    assert p["cbom:dnssec:ds_status"] == ["undetermined"] and "cbom:partial_gap" not in p

@@ -62,6 +62,12 @@ class Observation:
     def confidence(self) -> Confidence:
         return confidence_for(self.method, weak=self.weak)
 
+    @property
+    def partial_gaps(self) -> tuple[str, ...]:
+        """What is missing from a determined observation: "<property>: <reason>", set by collectors
+        in the `gaps` attribute. Progress, summary and export all rely on this one rule."""
+        return tuple(self.attributes.get("gaps", ())) if self.determined else ()
+
 
 def undetermined(kind: AssetKind, key: str, target: str, source: str,
                  reason: str, observed_at: datetime, *, detail: str | None = None) -> Observation:

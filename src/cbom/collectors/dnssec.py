@@ -95,10 +95,13 @@ class DnssecCollector:
                 return unknown("not a zone apex")
         ds = self._resolver.query(domain, "DS")
         ds_records = None if ds.status is DnsStatus.ERROR else list(ds.records)
+        attributes = {"domain": domain, "present": present, "ds_records": ds_records}
+        if ds_records is None:
+            attributes["gaps"] = [f"dnssec:ds_status: DNS error: {ds.error}"]
         out = [Observation(
             kind=AssetKind.DNSSEC_ZONE, key=zone_key, target=target.uri, source=SOURCE,
             method=Method.DETECTED, observed_at=ctx.now(),
-            attributes={"domain": domain, "present": present, "ds_records": ds_records})]
+            attributes=attributes)]
         for record in keys.records if present else ():
             flags_s, protocol_s, algorithm_s, key_b64 = record.split(" ", 3)
             flags, protocol, algorithm = int(flags_s), int(protocol_s), int(algorithm_s)

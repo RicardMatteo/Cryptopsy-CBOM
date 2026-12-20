@@ -43,12 +43,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> tuple[int, int]:
-    """Write the CBOM; return (stored observations, undetermined), unfinished targets being undetermined."""
+def _write_cbom(store: ObservationStore, run: RunInfo, output: Path) -> tuple[int, str]:
+    """Write the CBOM; return (stored observations, gaps as text), unfinished targets being undetermined."""
     observations = store.observations(run.run_id)
     state = store.run_state(run.run_id)
     output.write_text(to_json(build_bom(observations, run, state)), encoding="utf-8")
-    return len(observations), sum(1 for o in observations if not o.determined) + len(state.missing)
+    undetermined = sum(not o.determined for o in observations) + len(state.missing)
+    return len(observations), _gaps_text(undetermined, sum(bool(o.partial_gaps) for o in observations))
+
+
+def _gaps_text(undetermined: int, partial: int) -> str:
+    return f"{undetermined} undetermined" + (f", {partial} partial" if partial else "")
 
 
 def _targets_done(store: ObservationStore, run: RunInfo) -> str:
@@ -123,12 +128,12 @@ def _scan(args: argparse.Namespace) -> int:
             count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()
-    print(f"{count} observations ({gaps} undetermined) -> {args.output}")
+    print(f"{count} observations ({gaps}) -> {args.output}")
     return code
 
 
-def _print_progress(index: int, total: int, target, undetermined: int) -> None:
-    state = f"{undetermined} undetermined" if undetermined else "ok"
+def _print_progress(index: int, total: int, target, undetermined: int, partial: int) -> None:
+    state = _gaps_text(undetermined, partial) if undetermined or partial else "ok"
     print(f"[{index}/{total}] {target.uri} {state}", file=sys.stderr, flush=True)
 
 
@@ -159,7 +164,7 @@ def _export(args: argparse.Namespace) -> int:
         count, gaps = _write_cbom(store, run, args.output)
     finally:
         store.close()
-    print(f"{count} observations ({gaps} undetermined) -> {args.output}")
+    print(f"{count} observations ({gaps}) -> {args.output}")
     return 0
 
 

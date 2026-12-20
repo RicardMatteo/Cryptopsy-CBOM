@@ -265,3 +265,15 @@ def test_export_of_an_old_database_is_unknown_and_warns(tmp_path, capsys):
     assert run_status(out) == ["unknown"]
     assert len(json.loads(out.read_text())["components"]) == 1
     assert db.read_bytes() == before
+
+
+def test_partial_gaps_show_in_the_progress_line_and_the_summary(tmp_path, capsys, monkeypatch):
+    from helpers.fakes import FakeResolver, ok
+    table = {("_mta-sts.example.com", "TXT"): ok("v=STSv1; id=1")}  # policy host not approved
+    monkeypatch.setattr("cbom.cli.DnsPythonResolver", lambda **kw: FakeResolver(table))
+    assert scan(tmp_path, "scope example.com\ndns example.com\n") == 0
+    captured = capsys.readouterr()
+    assert captured.err == "[1/1] dns://example.com 1 undetermined, 1 partial\n"
+    assert " (1 undetermined, 1 partial) -> " in captured.out
+    assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 0
+    assert " (1 undetermined, 1 partial) -> " in capsys.readouterr().out

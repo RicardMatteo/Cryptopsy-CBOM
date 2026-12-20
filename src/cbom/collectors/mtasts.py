@@ -51,6 +51,8 @@ class MtaStsCollector:
                       "present": bool(records), "records": records}
         if policy == "mta-sts" and records:
             attributes["sts_policy"], attributes["sts_policy_reason"] = self._read_policy(domain, ctx)
+            if attributes["sts_policy"] is None:
+                attributes["gaps"] = [f"mtasts:mode: {attributes['sts_policy_reason']}"]
         return Observation(kind=AssetKind.MAIL_POLICY, key=key, target=target.uri,
                            source=self.name, method=Method.DETECTED,
                            observed_at=ctx.now(), attributes=attributes)

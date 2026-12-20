@@ -60,6 +60,7 @@ def test_ds_error_keeps_keys():                                         # Review
     obs = collect({("example.com", "DNSKEY"): ok(KSK),
                    ("example.com", "DS"): DnsAnswer(DnsStatus.ERROR, error="SERVFAIL")})
     assert obs["dnssec:example.com"].attributes["ds_records"] is None
+    assert obs["dnssec:example.com"].partial_gaps[0].startswith("dnssec:ds_status: DNS error: ")
     assert "dnskey:example.com:13:2371" in obs
 
 

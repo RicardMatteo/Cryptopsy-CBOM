@@ -95,8 +95,21 @@ def test_failing_dns_type_collector_does_not_invent_a_service_gap(store):
 def test_progress_callback_gets_index_total_target_and_undetermined_count(store):
     spy, run, seen = SpyCollector(fail_on=A), store.start_run("t", T0), []
     run_scan([A, B], [spy], store, run.run_id, make_ctx([A, B]), CountingPacer(),
-             progress=lambda i, n, target, u: seen.append((i, n, target, u)))
-    assert seen == [(1, 2, A, 1), (2, 2, B, 0)]
+             progress=lambda i, n, target, u, p: seen.append((i, n, target, u, p)))
+    assert seen == [(1, 2, A, 1, 0), (2, 2, B, 0, 0)]
+
+def test_partial_gaps_are_counted_apart_from_undetermined_observations(store):
+    class Partial:
+        name, kinds = "partial", {"tls": True}
+        def collect(self, target, ctx):
+            yield make_observation(key="a", attributes={"gaps": ["x: failed", "y: failed"]})
+            yield make_observation(key="b")
+            yield undetermined(AssetKind.SERVICE, "c", target.uri, "partial", "closed", T0)
+    run, seen = store.start_run("t", T0), []
+    summary = run_scan([A, B], [Partial()], store, run.run_id, make_ctx([A, B]), CountingPacer(),
+                       progress=lambda i, n, target, u, p: seen.append((u, p)))
+    assert seen == [(1, 1), (1, 1)]  # observations with a gap, not gaps
+    assert summary == ScanSummary(observations=6, undetermined=2, partial=2)
 
 
 C = Target("tls", "c.example.com", 443)
@@ -112,7 +125,7 @@ def test_interrupted_run_keeps_observations_and_lists_unprocessed_targets(store)
     run, seen = store.start_run("t", T0), []
     with pytest.raises(KeyboardInterrupt):
         run_scan([A, B, C], [InterruptedCollector()], store, run.run_id, make_ctx([A, B, C]), CountingPacer(),
-                 progress=lambda i, n, target, u: seen.append(target))
+                 progress=lambda i, n, target, u, p: seen.append(target))
     # B was interrupted halfway: its observation is kept, but it does not count as completed.
     assert [o.target for o in store.observations(run.run_id)] == [A.uri, B.uri]
     assert store.run_state(run.run_id) == RunState(RunStatus.INCOMPLETE, planned=3, missing=(B.uri, C.uri))

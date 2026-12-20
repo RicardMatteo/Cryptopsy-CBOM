@@ -32,16 +32,21 @@ class DaneCollector:
             usage, selector, matching, data = record.split(" ", 3)
             records.append({"usage": int(usage), "selector": int(selector),
                             "matching_type": int(matching), "data": data})
-        zone, dnssec = None, None
+        zone, dnssec, gaps = None, None, []
         if records:
             # TLSA found through a CNAME lives in the canonical name's zone.
             zone_host = normalize_host(answer.canonical_name) if answer.canonical_name else host
             if in_scope(zone_host, self._scope):
                 zone, dnssec = zone_dnssec_state(self._resolver, zone_host, self._scope)
+                if dnssec == "undetermined":
+                    gaps = ["dane:dnssec: DNSSEC state of the zone could not be read"]
             else:
                 dnssec = "undetermined"
+                gaps = [f"dane:dnssec: the records are in an unapproved zone ({zone_host})"]
+        attributes = {"name": qname, "present": bool(records), "records": records,
+                      "zone": zone, "dnssec": dnssec}
+        if gaps:
+            attributes["gaps"] = gaps
         return [Observation(
             kind=AssetKind.DANE, key=key, target=target.uri, source=SOURCE,
-            method=Method.DETECTED, observed_at=ctx.now(),
-            attributes={"name": qname, "present": bool(records), "records": records,
-                        "zone": zone, "dnssec": dnssec})]
+            method=Method.DETECTED, observed_at=ctx.now(), attributes=attributes)]

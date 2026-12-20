@@ -61,6 +61,8 @@ def test_fetch_failure_leaves_mode_undetermined():                     # Review 
     sts = obs["mta-sts:example.com"]
     assert sts.determined and sts.attributes["sts_policy"] is None
     assert sts.attributes["sts_policy_reason"] == "policy fetch failed: HTTP 404"
+    assert sts.partial_gaps == ("mtasts:mode: policy fetch failed: HTTP 404",)
+    assert obs["tls-rpt:example.com"].partial_gaps == ()
 
 
 def test_invalid_policy_leaves_mode_undetermined():

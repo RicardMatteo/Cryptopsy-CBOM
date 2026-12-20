@@ -73,8 +73,8 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 
 - `--interval` : secondes entre deux cibles (défaut 2).
 - `--timeout` : délai réseau en secondes (défaut 5).
-- Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`.
-- Sur stdout : `N observations (U undetermined) -> cbom.json`.
+- Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
+- Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles.
 
 Chaque scan est un « run » enregistré dans le fichier SQLite.
 
@@ -101,6 +101,7 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:status` | `determined` ou `undetermined` |
 | `cbom:undetermined_reason` | pourquoi on n'a pas pu conclure (présent si undetermined) |
 | `cbom:undetermined_detail` | message technique brut de l'outil de scan, quand il existe (absent des bases antérieures) |
+| `cbom:partial_gap` | sur un composant `determined` : information manquante et sa raison, par exemple `mtasts:mode: policy fetch failed: HTTP 404`. Absent des bases antérieures, où seule la valeur `undetermined` de la propriété concernée (`cbom:mtasts:mode`, `cbom:dnssec:ds_status`, `cbom:dane:dnssec`) signale le manque |
 | `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
 | `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`). `not-scanned` : cible prévue mais non terminée avant l'interruption du scan (nom : l'uri) ; sans provenance, puisque rien n'a été conclu. Une cible interrompue à mi-chemin garde aussi ses observations |
 | `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |
@@ -112,9 +113,13 @@ Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l
 Exemples avec jq :
 
 ```
-# Tout ce qui est undetermined, avec la raison
-jq -r '.components[] | select(any(.properties[]?; .name=="cbom:status" and .value=="undetermined"))
-  | [.name, (.properties[] | select(.name=="cbom:undetermined_reason") | .value)] | @tsv' cbom.json
+# Tout ce qui manque, avec la raison : composants undetermined et informations partielles
+jq -r '.components[] | .name as $n | .properties[]?
+  | select(.name=="cbom:undetermined_reason" or .name=="cbom:partial_gap") | [$n, .value] | @tsv' cbom.json
+
+# Base antérieure à cbom:partial_gap : propriétés dont la valeur est undetermined
+jq -r '.components[] | .name as $n | .properties[]?
+  | select(.name!="cbom:status" and .value=="undetermined") | [$n, .name] | @tsv' cbom.json
 
 # Le scan est-il allé au bout ?
 jq -r '.metadata.properties[] | select(.name=="cbom:run_status") | .value' cbom.json

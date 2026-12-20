@@ -71,4 +71,12 @@ def test_cname_out_of_scope_is_undetermined_without_querying():
     resolver, (obs,) = collect({
         TLSA_Q: DnsAnswer(DnsStatus.OK, (f"3 1 1 {TLSA_HASH}",), canonical_name="tlsa.provider.net")})
     assert obs.attributes["zone"] is None and obs.attributes["dnssec"] == "undetermined"
+    assert obs.partial_gaps == ("dane:dnssec: the records are in an unapproved zone (tlsa.provider.net)",)
     assert resolver.queries == [TLSA_Q]
+
+
+def test_failed_zone_walk_is_a_partial_gap():
+    _, (obs,) = collect({TLSA_Q: ok(f"3 1 1 {TLSA_HASH}"),
+                         ("mx.example.com", "SOA"): DnsAnswer(DnsStatus.ERROR, error="timed out")})
+    assert obs.determined and obs.attributes["dnssec"] == "undetermined"
+    assert obs.partial_gaps == ("dane:dnssec: DNSSEC state of the zone could not be read",)

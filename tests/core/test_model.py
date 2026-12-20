@@ -28,3 +28,8 @@ def test_undetermined_observation_carries_reason():
     assert obs.determined is False
     assert obs.method is Method.DETECTED
     assert obs.attributes == {"reason": "connectivity error: timed out"}
+
+def test_partial_gaps_come_from_the_gaps_attribute_of_a_determined_observation():
+    assert make_observation(attributes={"gaps": ["x: failed"]}).partial_gaps == ("x: failed",)
+    assert make_observation().partial_gaps == ()  # nothing missing, or a database older than `gaps`
+    assert make_observation(attributes={"gaps": ["x: failed"]}, determined=False).partial_gaps == ()
