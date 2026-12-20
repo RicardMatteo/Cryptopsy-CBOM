@@ -22,6 +22,9 @@ def _dmarc_policy(record: str) -> str | None:
     return None
 
 
+_LABELS = {"spf": "v=spf1", "dmarc": "v=DMARC1"}
+
+
 class MailPolicyCollector:
     name = "dns.mailpolicy"
     kinds = {"dns": False}
@@ -44,6 +47,12 @@ class MailPolicyCollector:
             return undetermined(AssetKind.MAIL_POLICY, key, target.uri, self.name,
                                 f"DNS error: {answer.error}", ctx.now())
         records = [r for r in answer.records if matches(r)]
+        if len(records) > 1:  # RFC 7208 section 4.5, RFC 7489 section 6.6.3: no policy applies
+            return Observation(
+                kind=AssetKind.MAIL_POLICY, key=key, target=target.uri, source=self.name,
+                method=Method.DETECTED, observed_at=ctx.now(), determined=False,
+                attributes={"policy": policy, "domain": domain, "records": records,
+                            "reason": f"multiple {_LABELS[policy]} records"})
         attributes = {"policy": policy, "domain": domain,
                       "present": bool(records), "records": records}
         if policy == "dmarc" and records:

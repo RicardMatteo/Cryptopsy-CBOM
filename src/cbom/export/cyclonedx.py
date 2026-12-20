@@ -290,8 +290,12 @@ def _undetermined(obs: Observation) -> list[Component]:
         crypto = CryptoProperties(
             asset_type=CryptoAssetType.PROTOCOL,
             protocol_properties=ProtocolProperties(type=ProtocolPropertiesType.UNKNOWN))
-    return [Component(type=ComponentType.CRYPTOGRAPHIC_ASSET, name=obs.key, bom_ref=obs.key,
-                      crypto_properties=crypto)]
+    comp = Component(type=ComponentType.CRYPTOGRAPHIC_ASSET, name=obs.key, bom_ref=obs.key,
+                     crypto_properties=crypto)
+    if obs.kind is AssetKind.MAIL_POLICY:  # records that contradict each other are the finding
+        for record in obs.attributes.get("records", []):
+            comp.properties.add(_prop("mail:record", record))
+    return [comp]
 
 
 BUILDERS: dict[AssetKind, ComponentBuilder] = {
