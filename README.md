@@ -35,6 +35,8 @@ cbom discover example.com --output targets.txt
 
 Plusieurs domaines possibles. Options : `--no-subdomains` (pas de recherche crt.sh), `--force` (écraser le fichier existant). Les avertissements (crt.sh injoignable, par exemple) sont affichés sur stderr et repris en commentaire dans le fichier.
 
+Wildcard DNS : `discover` résout un libellé aléatoire sous chaque domaine (une requête DNS passive). S'il répond, un avertissement est émis (tout nom résout, les noms crt.sh peuvent être morts) et les noms qui pointent vers la même adresse que ce libellé reçoivent la mention `# crt.sh, same address as wildcard`. Ils restent proposés (des services réels partagent souvent cette adresse) : à vérifier avant le scan.
+
 ### 2. Relecture du fichier de cibles
 
 Seules les lignes non commentées sont scannées. Retirer ou commenter ce qui n'est pas autorisé.

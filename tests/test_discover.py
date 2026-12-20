@@ -99,3 +99,122 @@ def test_mta_sts_policy_host_is_proposed_when_it_resolves():
 def test_unresolved_mta_sts_host_is_not_listed():
     result = discover(["example.com"], resolver=RESOLVER, ct_lookup=CT)
     assert "mta-sts.example.com" not in {c.host for c in result.candidates}
+
+
+# --- wildcard DNS detection ---
+
+WILD_LABEL = lambda: "cbom-probe-test"
+WILD_TABLE = {
+    ("example.com", "A"): ok("192.0.2.10"),
+    ("cbom-probe-test.example.com", "A"): ok("192.0.2.99"),
+    ("www.example.com", "A"): ok("192.0.2.99"),
+    ("api.example.com", "A"): ok("192.0.2.50"),
+    ("old.example.com", "A"): ok("192.0.2.99"),
+    ("mta-sts.example.com", "A"): ok("192.0.2.99"),
+}
+WILD_CT = lambda domain: CtResult(frozenset({"www.example.com", "api.example.com"}), None)
+
+
+def wild(table=None, ct=WILD_CT, **kw):
+    return discover(["example.com"], resolver=FakeResolver(table or WILD_TABLE), ct_lookup=ct,
+                    probe_label=WILD_LABEL, **kw)
+
+
+def test_wildcard_same_address_marked_but_still_proposed():
+    result = wild()
+    www = by_host(result, "www.example.com", "tls")
+    assert www.proposed and www.origin == "crt.sh, same address as wildcard"
+    assert any("example.com: wildcard DNS, any name resolves; crt.sh names may be dead" in w
+               for w in result.warnings)
+
+
+def test_wildcard_different_address_not_marked():
+    api = by_host(wild(), "api.example.com", "tls")
+    assert api.proposed and api.origin == "crt.sh"
+
+
+def test_wildcard_never_marks_apex_mx_or_srv():
+    table = dict(WILD_TABLE) | {("example.com", "MX"): ok("www.example.com"),
+                                ("_imap._tcp.example.com", "SRV"): ok("www.example.com:143")}
+    result = wild(table)
+    assert by_host(result, "example.com", "dns").origin == "declared"
+    assert by_host(result, "example.com", "tls").origin == "declared"
+    assert by_host(result, "www.example.com", "smtp").origin == "MX example.com"
+    assert by_host(result, "www.example.com", "imap").origin == "SRV example.com"
+
+
+def test_wildcard_marks_mta_sts_and_probes_without_subdomains():
+    def forbidden(domain):
+        raise AssertionError("crt.sh must not be queried")
+    result = wild(ct=forbidden, include_subdomains=False)
+    assert by_host(result, "mta-sts.example.com", "tls").origin == "MTA-STS example.com, same address as wildcard"
+    assert result.warnings
+
+
+def test_no_wildcard_output_unchanged():
+    resolver = FakeResolver(dict(RESOLVER._table))
+    with_probe = discover(["example.com"], resolver=resolver, ct_lookup=CT, probe_label=WILD_LABEL)
+    assert with_probe == discover(["example.com"], resolver=RESOLVER, ct_lookup=CT)
+    assert ("cbom-probe-test.example.com", "A") in resolver.queries
+
+
+def test_wildcard_probe_error_warns():
+    from cbom.net.dns import DnsAnswer, DnsStatus
+    table = dict(RESOLVER._table) | {
+        ("cbom-probe-test.example.com", "A"): DnsAnswer(DnsStatus.ERROR, error="timeout"),
+        ("cbom-probe-test.example.com", "AAAA"): DnsAnswer(DnsStatus.ERROR, error="timeout")}
+    result = discover(["example.com"], resolver=FakeResolver(table), ct_lookup=CT, probe_label=WILD_LABEL)
+    assert "example.com: wildcard check failed (timeout)" in result.warnings
+
+
+def test_wildcard_rendering_round_trips():
+    text = render_targets_file(wild(), T0)
+    assert "# crt.sh, same address as wildcard" in text
+    assert "# warning: example.com: wildcard DNS" in text
+    assert Target("tls", "www.example.com", 443) in parse_targets_file(text, kinds=KINDS).targets
+
+
+# --- nested domains and partial DNS errors ---
+
+def _err(msg="timeout"):
+    from cbom.net.dns import DnsAnswer, DnsStatus
+    return DnsAnswer(DnsStatus.ERROR, error=msg)
+
+
+def _nested(table, ct_names):
+    ct = lambda domain: CtResult(frozenset(ct_names) if domain == "example.com" else frozenset(), None)
+    return discover(["example.com", "sub.example.com"], resolver=FakeResolver(table), ct_lookup=ct,
+                    probe_label=WILD_LABEL)
+
+
+def test_nested_domain_without_wildcard_is_not_marked_by_parent_wildcard():
+    table = {("cbom-probe-test.example.com", "A"): ok("192.0.2.99"),
+             ("app.sub.example.com", "A"): ok("192.0.2.99"), ("www.example.com", "A"): ok("192.0.2.99")}
+    result = _nested(table, {"app.sub.example.com", "www.example.com"})
+    assert by_host(result, "app.sub.example.com", "tls").origin == "crt.sh"
+    assert by_host(result, "www.example.com", "tls").origin == "crt.sh, same address as wildcard"
+
+
+def test_nested_domain_wildcard_only_on_sub():
+    table = {("cbom-probe-test.sub.example.com", "A"): ok("192.0.2.77"),
+             ("app.sub.example.com", "A"): ok("192.0.2.77"), ("www.example.com", "A"): ok("192.0.2.77")}
+    result = _nested(table, {"app.sub.example.com", "www.example.com"})
+    assert by_host(result, "app.sub.example.com", "tls").origin == "crt.sh, same address as wildcard"
+    assert by_host(result, "www.example.com", "tls").origin == "crt.sh"
+
+
+def test_probe_partial_error_warns_and_does_not_mark():
+    for ok_type, err_type in (("A", "AAAA"), ("AAAA", "A")):
+        table = dict(WILD_TABLE)
+        del table[("cbom-probe-test.example.com", "A")]
+        table[("cbom-probe-test.example.com", ok_type)] = ok("192.0.2.99")
+        table[("cbom-probe-test.example.com", err_type)] = _err()
+        result = wild(table)
+        assert by_host(result, "www.example.com", "tls").origin == "crt.sh"
+        assert "example.com: wildcard DNS, any name resolves; crt.sh names may be dead" in result.warnings
+        assert "example.com: wildcard check incomplete (timeout)" in result.warnings
+
+
+def test_candidate_partial_error_not_marked():
+    table = dict(WILD_TABLE) | {("www.example.com", "AAAA"): _err()}
+    assert by_host(wild(table), "www.example.com", "tls").origin == "crt.sh"

@@ -1,4 +1,5 @@
 """Passive discovery: DNS and Certificate Transparency produce a reviewable targets file."""
+import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,8 +26,52 @@ class DiscoveryResult:
     warnings: tuple[str, ...]
 
 
-def _resolves(resolver: Resolver, name: str) -> bool:
-    return any(resolver.query(name, rdtype).status is DnsStatus.OK for rdtype in ("A", "AAAA"))
+def _lookup(resolver: Resolver, name: str) -> tuple[bool, frozenset[str], str | None]:
+    """(resolves, addresses, first error) over A and AAAA."""
+    answers = [resolver.query(name, rdtype) for rdtype in ("A", "AAAA")]
+    resolves = any(a.status is DnsStatus.OK for a in answers)
+    addresses = frozenset(r for a in answers if a.status is DnsStatus.OK for r in a.records)
+    errors = [a.error or "dns error" for a in answers if a.status is DnsStatus.ERROR]
+    return resolves, addresses, (errors[0] if errors else None)
+
+
+def _default_probe_label() -> str:
+    return f"cbom-probe-{secrets.token_hex(8)}"
+
+
+def _probe_wildcard(resolver: Resolver, domain: str, label: str, warnings: list[str]) -> frozenset[str] | None:
+    """One passive lookup of a random label under the domain.
+
+    Returns the probe's addresses only when the probe is conclusive (answer, no error on either family)."""
+    resolves, addresses, error = _lookup(resolver, f"{label}.{domain}")
+    if resolves:
+        warnings.append(f"{domain}: wildcard DNS, any name resolves; crt.sh names may be dead")
+        if error:
+            warnings.append(f"{domain}: wildcard check incomplete ({error})")
+            return None
+        return addresses
+    if error:
+        warnings.append(f"{domain}: wildcard check failed ({error})")
+    return None
+
+
+def _closest_domain(name: str, scope: Sequence[str]) -> str | None:
+    """Most specific declared domain strictly containing name (None for a declared apex)."""
+    if name in scope:
+        return None
+    parents = [d for d in scope if name.endswith("." + d)]
+    return max(parents, key=len, default=None)
+
+
+WILDCARD_SUFFIX = ", same address as wildcard"
+
+
+def _shares_wildcard(resolver: Resolver, name: str, scope: Sequence[str],
+                     probes: dict[str, frozenset[str] | None], answered: tuple[bool, frozenset[str], str | None]) -> bool:
+    domain = _closest_domain(name, scope)
+    wildcard = probes.get(domain) if domain else None
+    _, addresses, error = answered
+    return wildcard is not None and error is None and addresses == wildcard
 
 
 def _service_candidates(resolver, domain, scope, rdtype, query_name, kind, default_port, label):
@@ -59,6 +104,7 @@ def discover(
     resolver: Resolver,
     ct_lookup: Callable[[str], CtResult],
     include_subdomains: bool = True,
+    probe_label: Callable[[], str] = _default_probe_label,
 ) -> DiscoveryResult:
     scope = tuple(dict.fromkeys(normalize_host(d) for d in domains))
     found: dict[tuple[str, str, int | None], Candidate] = {}
@@ -66,6 +112,8 @@ def discover(
 
     def add(candidate: Candidate) -> None:
         found.setdefault((candidate.kind, candidate.host, candidate.port), candidate)
+
+    probes = {domain: _probe_wildcard(resolver, domain, probe_label(), warnings) for domain in scope}
 
     for domain in scope:
         add(Candidate("dns", domain, None, "declared", True))
@@ -82,13 +130,22 @@ def discover(
                 add(Candidate("tls", name, 443, origin, False, "wildcard name from crt.sh, not scannable"))
             elif not is_valid_host(name):
                 add(Candidate("tls", name, 443, origin, False, "invalid host name"))
-            elif _resolves(resolver, name):
-                add(Candidate("tls", name, 443, origin, True))
             else:
-                add(Candidate("tls", name, 443, origin, False, "does not resolve"))
+                answered = _lookup(resolver, name)
+                if not answered[0]:
+                    add(Candidate("tls", name, 443, origin, False, "does not resolve"))
+                    continue
+                if _shares_wildcard(resolver, name, scope, probes, answered):
+                    origin += WILDCARD_SUFFIX
+                add(Candidate("tls", name, 443, origin, True))
         policy_host = f"mta-sts.{domain}"
-        if is_valid_host(policy_host) and _resolves(resolver, policy_host):
-            add(Candidate("tls", policy_host, 443, f"MTA-STS {domain}", True))
+        if is_valid_host(policy_host):
+            answered = _lookup(resolver, policy_host)
+            if answered[0]:
+                sts_origin = f"MTA-STS {domain}"
+                if _shares_wildcard(resolver, policy_host, scope, probes, answered):
+                    sts_origin += WILDCARD_SUFFIX
+                add(Candidate("tls", policy_host, 443, sts_origin, True))
         for candidate in _service_candidates(resolver, domain, scope, "MX", domain, "smtp", 25, "MX"):
             add(candidate)
         for candidate in _service_candidates(
