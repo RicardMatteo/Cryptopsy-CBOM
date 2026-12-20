@@ -64,7 +64,7 @@ def parse_ct_json(body: bytes, domain: str) -> frozenset[str]:
 
 
 def _retryable(status: int) -> bool:
-    return status == 0 or status == 429 or status >= 500
+    return status in (0, 404, 429) or status >= 500
 
 
 def fetch_ct_names(

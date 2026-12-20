@@ -25,6 +25,11 @@ def test_rate_limited_then_ok():
     assert fetch_ct_names("example.com", http_get=http_get, sleep=slept.append).names == EXPECTED
     assert slept == [10.0]
 
+def test_not_found_under_load_is_retried():
+    slept, (http_get, calls) = [], scripted(HttpResponse(404), HttpResponse(404), HttpResponse(200, DATA))
+    assert fetch_ct_names("example.com", http_get=http_get, sleep=slept.append).names == EXPECTED
+    assert slept == [10.0, 20.0] and len(calls) == 3
+
 def test_unavailable_after_retries():
     slept, (http_get, calls) = [], scripted(HttpResponse(429), HttpResponse(502), HttpResponse(429))
     assert fetch_ct_names("example.com", http_get=http_get, sleep=slept.append) == CtResult(
@@ -42,8 +47,8 @@ def test_empty_and_invalid_answers():
     assert fetch_ct_names("example.com", http_get=html).error == "crt.sh returned invalid JSON"
 
 def test_non_retryable_status_fails_immediately():
-    slept, (http_get, calls) = [], scripted(HttpResponse(404))
-    assert fetch_ct_names("example.com", http_get=http_get, sleep=slept.append).error == "crt.sh unavailable: HTTP 404"
+    slept, (http_get, calls) = [], scripted(HttpResponse(400))
+    assert fetch_ct_names("example.com", http_get=http_get, sleep=slept.append).error == "crt.sh unavailable: HTTP 400"
     assert slept == [] and len(calls) == 1
 
 def test_truncated_body_is_a_retryable_network_failure(monkeypatch):
