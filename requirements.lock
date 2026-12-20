@@ -1,0 +1,48 @@
+# Pinned dependencies (pip freeze --exclude-editable) for the cbom dev environment.
+# Python: 3.14.10
+# OpenSSL: OpenSSL 3.5.9 29 Sep 2026
+# Regenerate: .venv/bin/pip freeze --exclude-editable | LC_ALL=C sort -f > requirements.lock  (then re-add this header)
+# Install: pip install -c requirements.lock -e '.[dev]'
+annotated-types==0.8.0
+arrow==1.4.0
+attrs==26.1.0
+boolean.py==5.0
+cffi==2.1.1
+cryptography==51.0.1
+cyclonedx-python-lib==11.14.0
+defusedxml==0.7.1
+dnspython==2.9.2
+fqdn==1.6.0
+idna==3.21
+iniconfig==2.3.1
+isoduration==20.11.0
+jsonpointer==3.12
+jsonschema-specifications==2025.9.1
+jsonschema==4.26.0
+lark==1.3.1
+license-expression==30.4.4
+nassl==7.0.0
+packageurl-python==0.17.6
+packaging==26.4
+pluggy==1.7.0
+py-serializable==2.2.0
+pycparser==3.12
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+pytest==9.2.0
+python-dateutil==4.0.0
+referencing==0.37.0
+rfc3339-validator==0.1.4
+rfc3986-validator==0.1.1
+rfc3987-syntax==1.1.0
+rpds-py==2026.9.1
+six==1.17.0
+sortedcontainers==2.4.0
+sslyze==7.0.1
+tls_parser==2.0.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+uri-template==1.3.0
+webcolors==25.10.0
