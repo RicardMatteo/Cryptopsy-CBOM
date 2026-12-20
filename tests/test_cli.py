@@ -501,3 +501,23 @@ def test_database_with_missing_tables_is_one_error_line(tmp_path, capsys):
     con.close()
     assert main(["export", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "e.json")]) == 1
     assert one_error_line(capsys) == f"error: database {tmp_path / 'm.sqlite'}: no such table: observations"
+
+
+@pytest.mark.parametrize("column,value", [
+    ("attributes_json", "{"), ("attributes_json", "[1]"), ("attributes_json", b"\xff"),
+    ("kind", "nonsense"), ("method", "nonsense"), ("observed_at", "yesterday"), ("observed_at", "2026-01-01T00:00:00"),
+    ("started_at", "yesterday"), ("started_at", "2026-01-01T00:00:00"), ("started_at", b"\xff")])
+def test_damaged_row_is_one_error_line_and_keeps_the_previous_output(tmp_path, capsys, column, value):
+    import sqlite3
+    db, out = tmp_path / "m.sqlite", tmp_path / "e.json"
+    make_old_database(db)
+    out.write_text("previous")
+    table = "runs" if column == "started_at" else "observations"
+    con = sqlite3.connect(db)
+    con.execute(f"UPDATE {table} SET {column} = ?", (value,))
+    con.commit()
+    con.close()
+    assert main(["export", "--db", str(db), "--output", str(out)]) == 1
+    row = f"run {OLD_RUN}" if table == "runs" else "observation 1"
+    assert one_error_line(capsys).startswith(f"error: database {db}: damaged {row}: ")
+    assert out.read_text() == "previous"

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -90,6 +91,15 @@ class RunState:
     status: RunStatus
     planned: int = 0
     missing: tuple[str, ...] = ()  # planned targets not fully processed, in scan order
+
+
+@contextmanager
+def _damaged(row: str) -> Iterator[None]:
+    """A stored row that cannot be read back is a database error, like a damaged file."""
+    try:
+        yield
+    except (ValueError, TypeError) as err:
+        raise sqlite3.DatabaseError(f"damaged {row}: {err}") from err
 
 
 class ObservationStore:
@@ -183,20 +193,21 @@ class ObservationStore:
 
     def observations(self, run_id: str) -> list[Observation]:
         rows = self._con.execute(
-            "SELECT kind, key, target, source, method, observed_at, determined, weak,"
+            "SELECT id, kind, key, target, source, method, observed_at, determined, weak,"
             " attributes_json FROM observations WHERE run_id = ? ORDER BY id",
             (run_id,),
         ).fetchall()
-        return [
-            Observation(
-                kind=AssetKind(kind), key=key, target=target, source=source,
-                method=Method(method), observed_at=datetime.fromisoformat(observed_at),
-                attributes=json.loads(attributes_json),
-                determined=bool(determined), weak=bool(weak),
-            )
-            for (kind, key, target, source, method, observed_at, determined, weak,
-                 attributes_json) in rows
-        ]
+        observations = []
+        for (row_id, kind, key, target, source, method, observed_at, determined, weak, attributes_json) in rows:
+            with _damaged(f"observation {row_id}"):
+                attributes = json.loads(attributes_json)
+                if not isinstance(attributes, dict):
+                    raise ValueError("attributes are not an object")
+                observations.append(Observation(
+                    kind=AssetKind(kind), key=key, target=target, source=source,
+                    method=Method(method), observed_at=datetime.fromisoformat(observed_at),
+                    attributes=attributes, determined=bool(determined), weak=bool(weak)))
+        return observations
 
     def runs(self) -> list[RunInfo]:
         if not self._has_table("runs"):  # empty file opened read-only
@@ -204,7 +215,14 @@ class ObservationStore:
         rows = self._con.execute(
             "SELECT run_id, started_at, targets_text FROM runs ORDER BY started_at, rowid"
         ).fetchall()
-        return [RunInfo(r, datetime.fromisoformat(s), t) for r, s, t in rows]
+        runs = []
+        for run_id, started_at, targets_text in rows:
+            with _damaged(f"run {run_id}"):
+                started = datetime.fromisoformat(started_at)
+                if started.tzinfo is None:
+                    raise ValueError("started_at has no time zone")
+                runs.append(RunInfo(run_id, started, targets_text))
+        return runs
 
     def latest_run(self) -> RunInfo | None:
         runs = self.runs()
