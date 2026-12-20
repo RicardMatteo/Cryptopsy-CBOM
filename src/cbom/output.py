@@ -9,9 +9,31 @@ class OutputError(Exception):
     pass
 
 
+def _descriptor(path: Path) -> Path | None:
+    """The /proc/<pid>/fd/<n> that `path` goes through (/dev/stdout, /dev/fd/1), whatever file is behind it."""
+    while True:
+        path = path.parent.resolve() / path.name
+        if path.parts[1:2] == ("proc",) and path.parent.name == "fd":
+            return path
+        if not path.is_symlink():
+            return None
+        path = path.parent / path.readlink()
+
+
 def _is_special(path: Path) -> bool:
-    """A device or a pipe (/dev/stdout): written to directly, never replaced or removed."""
-    return path.exists() and not path.is_file()
+    """A device, a pipe or an open file (/dev/stdout): written to directly, never replaced, removed or truncated."""
+    return path.exists() and (not path.is_file() or _descriptor(path) is not None)
+
+
+def _write_special(path: Path, text: str) -> None:
+    descriptor = _descriptor(path)
+    if descriptor is not None and descriptor.parent == Path("/proc/self/fd").resolve():
+        # Opening the path again would start from its own position, over what is already there.
+        target = os.dup(int(descriptor.name))
+    else:
+        target = os.open(path, os.O_WRONLY | os.O_APPEND)
+    with open(target, "w", encoding="utf-8") as file:
+        file.write(text)
 
 
 def path_error(name: str, path: Path) -> str | None:
@@ -37,7 +59,7 @@ def write_output(path: Path, text: str) -> None:
     """Write beside the destination, then rename: a reader finds the old file or the whole new one."""
     try:
         if _is_special(path):
-            path.write_text(text, encoding="utf-8")
+            _write_special(path, text)
         else:
             _replace(path.resolve(), text)  # through a symbolic link, replace the file and not the link
     except OSError as err:
