@@ -21,6 +21,7 @@ from cyclonedx.output.json import JsonV1Dot6
 from cbom import __version__
 from cbom.core.model import AssetKind, Confidence, Method, Observation
 from cbom.core.store import RunInfo, RunState, RunStatus
+from cbom.export.text import printable
 from cbom.export.validate import validate_cbom
 
 PREFIX = "cbom:"
@@ -37,7 +38,7 @@ ComponentBuilder = Callable[[Observation], list[Component]]
 
 
 def _prop(name: str, value: str) -> Property:
-    return Property(name=PREFIX + name, value=value)
+    return Property(name=PREFIX + name, value=printable(value))
 
 
 def _primary(group: Sequence[Observation]) -> Observation:
@@ -74,24 +75,32 @@ def _mail_policy(obs: Observation) -> list[Component]:
     return [comp]
 
 
-_CN = re.compile(r"(?:^|,)CN=((?:\\.|[^,\\])*)")
+# One "type=value" of an RFC 4514 string; a separator inside a value is escaped and does not end it.
+_SUBJECT_ATTRIBUTE = re.compile(r"([^=,+]+)=((?:\\.|[^\\,+])*)(?:[,+]|$)", re.DOTALL)
+_SUBJECT_ESCAPE = re.compile(r"\\([0-9A-Fa-f]{2}|.)", re.DOTALL)
 
 
 def _cn_of(subject: str) -> str | None:
     """Unescaped CN of a subject string, None when it has none."""
-    match = _CN.search(subject)
-    return re.sub(r"\\(.)", r"\1", match.group(1)) if match else None
+    for name, value in _SUBJECT_ATTRIBUTE.findall(subject):
+        if name == "CN":
+            return _SUBJECT_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if len(m[1]) == 2 else m[1], value)
+    return None
 
 
-def _common_name(subject: str) -> str:
-    cn = _cn_of(subject)
-    return subject if cn is None else cn
+def _certificate_label(attrs: dict) -> str | None:
+    """CN, else first SAN. Older databases have no `common_name`: it is then read from the subject text."""
+    cn = attrs["common_name"] if "common_name" in attrs else _cn_of(attrs["subject"])
+    return cn or next(iter(attrs.get("san_dns", [])), None)
+
+
+def _certificate_name(obs: Observation) -> str:
+    return _certificate_label(obs.attributes) or f"certificate {obs.key.rpartition(':')[2][:8]}"
 
 
 def _key_label(owner: Observation) -> str:
-    """Suffix telling public keys of the same type apart: CN of the cert carrying it, else a fingerprint prefix."""
-    cn = _cn_of(owner.attributes["subject"])
-    return cn or f"key {owner.attributes['public_key']['spki_sha256'][:8]}"
+    """Suffix telling public keys of the same type apart: name of the cert carrying it, else a fingerprint prefix."""
+    return _certificate_label(owner.attributes) or f"key {owner.attributes['public_key']['spki_sha256'][:8]}"
 
 
 def _key_owners(primaries: Sequence[Observation]) -> dict[str, Observation]:
@@ -112,11 +121,11 @@ def _certificate(obs: Observation) -> list[Component]:
     sig, pub = attrs["signature_algorithm"], attrs["public_key"]
     sig_ref, key_ref = f"algo:{sig['oid']}", f"key:sha256:{pub['spki_sha256']}"
     cert = Component(
-        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=_common_name(attrs["subject"]), bom_ref=obs.key,
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=_certificate_name(obs), bom_ref=obs.key,
         crypto_properties=CryptoProperties(
             asset_type=CryptoAssetType.CERTIFICATE,
             certificate_properties=CertificateProperties(
-                subject_name=attrs["subject"], issuer_name=attrs["issuer"],
+                subject_name=printable(attrs["subject"]), issuer_name=printable(attrs["issuer"]),
                 not_valid_before=datetime.fromisoformat(attrs["not_before"]),
                 not_valid_after=datetime.fromisoformat(attrs["not_after"]),
                 certificate_format="X.509",
@@ -360,6 +369,7 @@ def build_bom(observations: Sequence[Observation], run: RunInfo,
     for ref, comp in components.items():
         evidence = evidence_obs[ref]
         _decorate(comp, _primary(evidence), evidence)
+        comp.name = printable(comp.name)
         bom.components.add(comp)
     for target in state.missing:
         bom.components.add(_not_scanned(target))

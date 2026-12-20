@@ -4,6 +4,7 @@ from datetime import datetime
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.x509.oid import NameOID
 
 from cbom.core.model import AssetKind, Method, Observation
 
@@ -57,10 +58,17 @@ def _san_dns(cert: x509.Certificate) -> list[str]:
     return san.value.get_values_for_type(x509.DNSName)
 
 
+def _common_name(cert: x509.Certificate) -> str | None:
+    """Most specific CN of the parsed subject: a "CN=" inside another attribute's value is never one."""
+    names = [a.value for a in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME) if isinstance(a.value, str)]
+    return names[-1] if names else None
+
+
 def certificate_observation(cert: x509.Certificate, *, target: str, source: str,
                             position: str, observed_at: datetime) -> Observation:
     attributes = {
         "subject": cert.subject.rfc4514_string(),
+        "common_name": _common_name(cert),
         "issuer": cert.issuer.rfc4514_string(),
         "serial": format(cert.serial_number, "x"),
         "not_before": cert.not_valid_before_utc.isoformat(),

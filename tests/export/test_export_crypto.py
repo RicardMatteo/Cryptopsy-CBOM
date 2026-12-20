@@ -1,5 +1,7 @@
+import pytest
+
 from cbom.collectors.x509 import certificate_observation
-from cbom.core.model import AssetKind
+from cbom.core.model import AssetKind, undetermined
 from cbom.export.cyclonedx import build_bom, to_json
 from cbom.export.validate import validate_cbom
 from helpers.certs import make_cert
@@ -121,3 +123,67 @@ def test_shared_key_has_one_deterministic_name_whatever_the_order():
         assert [c["bom-ref"] for c in doc["components"]].count(ref) == 1
         names.append(key_name(doc, o1))
     assert names == ["EC-256 (alpha)"] * 2
+
+
+def renamed(obs, **attributes):
+    """The same certificate observation with other attributes; None removes one (older databases)."""
+    merged = {**obs.attributes, **attributes}
+    return make_observation(kind=obs.kind, key=obs.key, target=obs.target,
+                            attributes={k: v for k, v in merged.items() if v is not REMOVED})
+
+
+REMOVED = object()
+
+
+def names(obs):
+    doc = export_doc([obs])
+    return component(doc, obs.key)["name"], key_name(doc, obs)
+
+
+def test_certificate_and_key_names_fall_back_to_the_first_san_then_the_fingerprint():
+    obs = cert_obs(make_cert("x", sans=["first.example.test", "second.example.test"], key="ec-p256")[0], "tls://a:443")
+    subject = r"O=x\,CN=bank.example.test"
+    assert names(renamed(obs, common_name="a.example.test", subject=subject)) == (
+        "a.example.test", "EC-256 (a.example.test)")
+    assert names(renamed(obs, common_name=None, subject=subject)) == (
+        "first.example.test", "EC-256 (first.example.test)")
+    assert names(renamed(obs, common_name=None, subject=subject, san_dns=[])) == (
+        f"certificate {obs.key.removeprefix('cert:sha256:')[:8]}",
+        f"EC-256 (key {obs.attributes['public_key']['spki_sha256'][:8]})")
+
+
+@pytest.mark.parametrize("subject,cn", [
+    ("CN=old.example.test,O=x", "old.example.test"),
+    (r"O=x\,CN=bank.example.test", "san.example.test"),
+    (r"O=x\+CN=bank.example.test,CN=a\, b", "a, b"),
+    (r"O=x\\,CN=real.example.test", "real.example.test"),  # the backslash is escaped, not the comma
+    ("OU=x+CN=multi.example.test", "multi.example.test"),
+    (r"CN=nul\00byte", r"nul\u0000byte")])
+def test_older_observations_read_the_cn_from_the_subject_text(subject, cn):
+    obs = cert_obs(make_cert("x", sans=["san.example.test"], key="ec-p256")[0], "tls://a:443")
+    assert names(renamed(obs, common_name=REMOVED, subject=subject)) == (cn, f"EC-256 ({cn})")
+
+
+HOSTILE = "a\u202egpj.exe\x1b[2J\n\u2066b\u200b\x85\u2028é"
+SHOWN = r"a\u202egpj.exe\u001b[2J\u000a\u2066b\u200b\u0085\u2028é"
+
+
+def test_control_and_bidi_characters_are_escaped_everywhere():
+    obs = renamed(cert_obs(make_cert("x", key="ec-p256")[0], "tls://a:443"),
+                  common_name=HOSTILE, subject=f"CN={HOSTILE}", issuer=f"CN={HOSTILE}", san_dns=[HOSTILE])
+    record = make_observation(kind=AssetKind.MAIL_POLICY, key="spf:example.com", attributes={
+        "policy": "spf", "domain": "example.com", "present": True, "records": [HOSTILE], "gaps": [f"x: {HOSTILE}"]})
+    gap = undetermined(AssetKind.SERVICE, "service:x", "tls://a:443", "tls", HOSTILE, T0, detail=HOSTILE)
+    text = to_json(build_bom([obs, record, gap], RUN))
+    validate_cbom(text)
+    assert text == to_json(build_bom([obs, record, gap], RUN))
+    doc = export_doc([obs, record, gap])
+    cert = component(doc, obs.key)
+    assert cert["name"] == SHOWN and props(cert)["cbom:cert:san"] == [SHOWN]
+    assert key_name(doc, obs) == f"EC-256 ({SHOWN})"
+    for field in ("subjectName", "issuerName"):
+        assert cert["cryptoProperties"]["certificateProperties"][field] == f"CN={SHOWN}"
+    spf = props(component(doc, "spf:example.com"))
+    assert spf["cbom:mail:record"] == [SHOWN] and spf["cbom:partial_gap"] == [f"x: {SHOWN}"]
+    service = props(component(doc, "service:x"))
+    assert service["cbom:undetermined_reason"] == service["cbom:undetermined_detail"] == [SHOWN]

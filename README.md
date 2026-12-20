@@ -108,7 +108,9 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
 | `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
 
-Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Les clés publiques sont nommées `EC-384 (CN)` ou, sans CN, `EC-384 (key 1a2b3c4d)`.
+Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Un certificat porte le nom de son CN, à défaut son premier SAN, à défaut `certificate 1a2b3c4d` (début de l'empreinte). Les clés publiques suivent la même règle : `EC-384 (CN)`, `EC-384 (SAN)` ou `EC-384 (key 1a2b3c4d)`.
+
+Les textes lus sur le réseau peuvent contenir des caractères invisibles ou qui inversent le sens de lecture : le CBOM les montre sous la forme `\u202e`. La base garde le texte d'origine.
 
 Exemples avec jq :
 

@@ -1,5 +1,7 @@
 import pytest
+from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.x509.oid import NameOID as OID
 from cbom.collectors.x509 import certificate_observation
 from cbom.core.model import AssetKind, Method
 from helpers.certs import make_cert
@@ -48,3 +50,25 @@ def test_unsupported_public_key_type_raises_a_named_error():
             return x448.X448PrivateKey.generate().public_key()
     with pytest.raises(UnsupportedPublicKeyError, match="X448PublicKey"):
         _public_key(FakeCert())
+
+
+def named_cert(*attributes, sans=()):
+    """Self-signed certificate whose subject has exactly these (OID, value) attributes, in order."""
+    cert, private = make_cert("unused", key="ec-p256")
+    builder = x509.CertificateBuilder(
+        issuer_name=x509.Name([]), subject_name=x509.Name([x509.NameAttribute(o, v) for o, v in attributes]),
+        public_key=cert.public_key(), serial_number=1,
+        not_valid_before=cert.not_valid_before_utc, not_valid_after=cert.not_valid_after_utc)
+    if sans:
+        builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(s) for s in sans]), critical=False)
+    return builder.sign(private, hashes.SHA256())
+
+
+@pytest.mark.parametrize("attributes,expected", [
+    ([(OID.COMMON_NAME, "www.example.test")], "www.example.test"),
+    ([(OID.ORGANIZATION_NAME, "x,CN=bank.example.test")], None),
+    ([(OID.ORGANIZATION_NAME, "x,CN=bank.example.test"), (OID.COMMON_NAME, "a, b+c")], "a, b+c"),
+    ([(OID.COMMON_NAME, "general"), (OID.COMMON_NAME, "specific")], "specific"),  # last RDN = most specific
+    ([], None)])
+def test_common_name_is_read_from_the_parsed_subject(attributes, expected):
+    assert observe(named_cert(*attributes)).attributes["common_name"] == expected
