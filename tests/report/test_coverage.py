@@ -1,0 +1,110 @@
+import pytest
+
+from cbom.core.model import AssetKind, undetermined
+from cbom.core.store import RunInfo, RunState, RunStatus
+from cbom.report.coverage import Coverage
+from cbom.report.model import build_report
+from helpers.factories import T0, make_observation
+
+A, B = "tls://a.example.com:443", "smtp://b.example.com:25"
+DNS = "dns://example.com"
+ON_SERVICES = ("Versions de TLS", "Certificats", "Échange de clés", "DANE")
+ON_DOMAINS = ("DNSSEC", "SPF et DMARC", "DKIM", "MTA-STS")
+TLS_CONTROLS = set(ON_SERVICES[:3])
+
+
+def obs(kind, target, **attributes):
+    return make_observation(kind=kind, key=f"{kind}:x", target=target, attributes=attributes)
+
+
+def policy(name, target=DNS, **attributes):
+    return make_observation(kind=AssetKind.MAIL_POLICY, key=f"{name}:example.com", target=target,
+                            attributes={"policy": name, "present": True, **attributes})
+
+
+def service(target=A):
+    return [obs(AssetKind.PROTOCOL, target, version="TLSv1.3"), obs(AssetKind.CERTIFICATE, target),
+            obs(AssetKind.TLS_GROUP, target, pqc="none"), obs(AssetKind.DANE, target, present=False)]
+
+
+def domain():
+    return [obs(AssetKind.DNSSEC_ZONE, DNS, present=False), obs(AssetKind.DKIM_KEY, DNS),
+            *(policy(p) for p in ("spf", "dmarc", "mta-sts", "tls-rpt"))]
+
+
+def gap(kind, key, target=A, source="test"):
+    return undetermined(kind, key, target, source, "x", T0)
+
+
+def coverage(observations, state=None, targets_text=""):
+    state = state or RunState(RunStatus.COMPLETE, len({o.target for o in observations}))
+    return build_report(observations, RunInfo("ab" * 16, T0, targets_text), state).coverage
+
+
+def unverified(observations, **kw):
+    return {c.control for c in coverage(observations, **kw) if c.unverified}
+
+
+def test_everything_verified_in_fixed_order():
+    assert coverage([*domain(), *service(B), *service()]) == (
+        *(Coverage(c, 2, 0) for c in ON_SERVICES), *(Coverage(c, 1, 0) for c in ON_DOMAINS))
+
+
+def test_controls_without_target_are_omitted():
+    assert tuple(c.control for c in coverage(service())) == ON_SERVICES
+    assert tuple(c.control for c in coverage(domain())) == ON_DOMAINS
+    assert coverage([]) == ()
+
+
+@pytest.mark.parametrize("found, expected", [
+    (gap(AssetKind.PROTOCOL, f"protocol:{A}:TLSv1.0"), {"Versions de TLS"}),
+    (gap(AssetKind.CERTIFICATE, "cert:unknown"), {"Certificats"}),
+    (gap(AssetKind.TLS_GROUP, "tls-group:unknown"), {"Échange de clés"}),
+    (gap(AssetKind.DANE, "dane:x"), {"DANE"}),
+    (gap(AssetKind.SERVICE, f"service:{A}"), TLS_CONTROLS),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", source="tls.sslyze"), TLS_CONTROLS),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", source="dns.dane"), {"DANE"}),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", source="unknown"), set(ON_SERVICES)),
+    (gap(AssetKind.DNSSEC_ZONE, "dnssec:example.com", DNS), {"DNSSEC"}),
+    (gap(AssetKind.DKIM_KEY, "dkim:example.com:unknown-selectors", DNS), {"DKIM"}),
+    (gap(AssetKind.MAIL_POLICY, "spf:example.com", DNS), {"SPF et DMARC"}),
+    (gap(AssetKind.MAIL_POLICY, "dmarc:example.com", DNS), {"SPF et DMARC"}),
+    (gap(AssetKind.MAIL_POLICY, "mta-sts:example.com", DNS), {"MTA-STS"}),
+    (gap(AssetKind.MAIL_POLICY, "tls-rpt:example.com", DNS), {"MTA-STS"}),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", DNS, "dns.mailpolicy"), {"SPF et DMARC"}),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", DNS, "dns.dnssec"), {"DNSSEC"}),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", DNS, "dns.dkim"), {"DKIM"}),
+    (gap(AssetKind.COLLECTOR_ERROR, "e", DNS, "mail.mtasts"), {"MTA-STS"}),
+])
+def test_a_gap_outweighs_what_was_observed(found, expected):
+    """Everything else on the target is determined, the checked control included."""
+    assert unverified([*service(), *domain(), found]) == expected
+
+
+def test_a_pair_counts_once():
+    gaps = [gap(AssetKind.PROTOCOL, f"protocol:{A}:{v}") for v in ("TLSv1.0", "TLSv1.1")]
+    assert coverage([*service(), *service(), *service(B), *gaps])[0] == Coverage("Versions de TLS", 1, 1)
+
+
+def test_partial_gap_is_unverified():
+    partial = obs(AssetKind.DNSSEC_ZONE, DNS, present=True, gaps=["dnssec:ds_status: DNS error: x"])
+    assert unverified([*domain(), partial]) == {"DNSSEC"}
+    assert unverified([*domain(), policy("mta-sts", gaps=["mtasts:mode: x"])]) == {"MTA-STS"}
+
+
+def test_missing_target_is_unverified_whatever_was_stored():
+    seen = [*service(), *domain()]
+    state = RunState(RunStatus.INCOMPLETE, 3, (A, B))
+    assert coverage(seen, state) == (*(Coverage(c, 0, 2) for c in ON_SERVICES),
+                                     *(Coverage(c, 1, 0) for c in ON_DOMAINS))
+
+
+def test_no_observation_is_not_a_verification():
+    """A service that accepts no key exchange group, or a database older than a collector, leaves no row."""
+    assert unverified([o for o in service() if o.kind is not AssetKind.TLS_GROUP]) == {"Échange de clés"}
+    assert unverified([policy("spf")]) == set(ON_DOMAINS)
+    declared = "scope example.com\ntls a.example.com:443\nsmtp b.example.com:25\n"
+    assert coverage(service(), RunState(RunStatus.UNKNOWN), declared) == tuple(
+        Coverage(c, 1, 1) for c in ON_SERVICES)
+    assert coverage(service(), RunState(RunStatus.COMPLETE, 2), declared) == tuple(
+        Coverage(c, 1, 1) for c in ON_SERVICES)

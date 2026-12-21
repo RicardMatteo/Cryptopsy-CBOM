@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from cbom.core.model import AssetKind, Confidence, Observation, undetermined
 from cbom.core.scope import TargetsFileError, normalize_host, parse_targets_file
 from cbom.core.store import RunInfo, RunState, RunStatus
+from cbom.report.coverage import Coverage, measure
 from cbom.report.findings import Finding, certificate_name, evaluate
 from cbom.report.gaps import WHOLE_TARGET, Gap, collect
 from cbom.report.rules import RULES_VERSION, Level
@@ -48,6 +49,7 @@ class Report:
     findings: tuple[Finding, ...]
     counts: tuple[tuple[Level, int], ...]
     pqc: Pqc
+    coverage: tuple[Coverage, ...]
     inventory: tuple[Table, ...]
     gaps: tuple[Gap, ...]
     method: tuple[tuple[str, str], ...]
@@ -343,5 +345,6 @@ def build_report(observations: Sequence[Observation], run: RunInfo, state: RunSt
         target_count=state.planned or len(targets),
         status=state.status, status_text=_status_text(state, gaps), rules_version=RULES_VERSION,
         findings=findings, counts=tuple((level, sum(f.rule.level is level for f in findings)) for level in Level),
-        pqc=_pqc(observations, findings, targets), inventory=_inventory(observations, gaps), gaps=gaps,
+        pqc=_pqc(observations, findings, targets), coverage=measure(observations, targets, state.missing),
+        inventory=_inventory(observations, gaps), gaps=gaps,
         method=_METHOD)
