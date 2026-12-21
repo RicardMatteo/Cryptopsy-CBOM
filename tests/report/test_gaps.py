@@ -142,7 +142,8 @@ OLDER = [
                       attributes={"policy": "mta-sts", "present": True, "sts_policy": None,
                                   "sts_policy_reason": "policy fetch failed: timeout"}), "MTA-STS", "téléchargée"),
     (make_observation(kind=AssetKind.MAIL_POLICY, key="mta-sts:example.com", target=DNS,
-                      attributes={"policy": "mta-sts", "present": True, "sts_policy": None}), "MTA-STS", "pas pu être lue"),
+                      attributes={"policy": "mta-sts", "present": True, "sts_policy": None}),
+     "MTA-STS", "pas pu être lue"),
 ]
 
 

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from cbom.core.model import AssetKind, Confidence, Observation
 from cbom.report.rules import RULES, Rule
+from cbom.report.values import flag, mapping, mappings, number, text, texts
 
 EXPIRY_NOTICE = timedelta(days=30)
 _SSL = ("SSLv2", "SSLv3")
@@ -50,22 +51,23 @@ def _by_target(observations: Sequence[Observation]) -> Iterator[list[Observation
 
 def certificate_name(o: Observation) -> str:
     attrs = o.attributes
-    return attrs.get("common_name") or next(iter(attrs.get("san_dns") or ()), None) or attrs.get("subject") or o.key
+    san = next(iter(texts(attrs, "san_dns") or ()), None)
+    return text(attrs, "common_name") or san or text(attrs, "subject") or o.key
 
 
 def _protocol(versions: Sequence[str]) -> Condition:
     def condition(observations):
         for o in _known(observations, AssetKind.PROTOCOL):
-            if o.attributes.get("version") in versions:
-                yield _place(o.attributes["version"], "version acceptée", o)
+            if (version := text(o.attributes, "version")) in versions:
+                yield _place(version, "version acceptée", o)
     return condition
 
 
 def _expiry(observations: Sequence[Observation]) -> Iterator[tuple[Observation, datetime]]:
     for o in _known(observations, AssetKind.CERTIFICATE):
         try:
-            not_after = datetime.fromisoformat(o.attributes["not_after"])
-        except (KeyError, TypeError, ValueError):  # damaged row: the date is unknown
+            not_after = datetime.fromisoformat(text(o.attributes, "not_after") or "")
+        except ValueError:  # damaged row: the date is unknown
             continue
         yield o, not_after if not_after.tzinfo else not_after.replace(tzinfo=UTC)
 
@@ -88,17 +90,19 @@ def _rsa_keys(observations: Sequence[Observation]) -> Iterator[tuple[Observation
             continue
         attrs = o.attributes
         if o.kind is AssetKind.CERTIFICATE:
-            key = attrs.get("public_key") or {}
-            rsa, size, subject = key.get("algorithm") == "RSA", key.get("size"), certificate_name(o)
+            key = mapping(attrs, "public_key") or {}
+            rsa, size, subject = text(key, "algorithm") == "RSA", number(key, "size"), certificate_name(o)
         elif o.kind is AssetKind.DKIM_KEY:
-            rsa, size = attrs.get("algorithm") == "RSA", attrs.get("size")
-            subject = f"DKIM {attrs.get('selector', '?')}._domainkey.{attrs.get('domain', '?')}"
+            rsa, size = text(attrs, "algorithm") == "RSA", number(attrs, "size")
+            subject = f"DKIM {text(attrs, 'selector') or '?'}._domainkey.{text(attrs, 'domain') or '?'}"
         elif o.kind is AssetKind.DNSSEC_KEY:
-            rsa, size = attrs.get("algorithm") in _DNSSEC_RSA, attrs.get("size")
-            subject = f"DNSKEY {attrs.get('domain', '?')} {attrs.get('role', '?')} {attrs.get('key_tag', '?')}"
+            rsa, size = number(attrs, "algorithm") in _DNSSEC_RSA, number(attrs, "size")
+            tag = number(attrs, "key_tag")
+            subject = (f"DNSKEY {text(attrs, 'domain') or '?'} {text(attrs, 'role') or '?'} "
+                       f"{'?' if tag is None else tag}")
         else:
             continue
-        if rsa and size is not None:  # a revoked DKIM key has no size
+        if rsa and size is not None:  # a revoked DKIM key has no size; an unreadable one is unknown
             yield o, subject, size
 
 
@@ -113,21 +117,21 @@ def _rsa(smallest: int, largest: int) -> Condition:
 def _cert_weak_hash(observations):
     for o in _known(observations, AssetKind.CERTIFICATE):
         attrs = o.attributes
-        if attrs.get("position") != "leaf" and attrs.get("subject") == attrs.get("issuer"):
+        if text(attrs, "position") != "leaf" and text(attrs, "subject") == text(attrs, "issuer"):
             continue  # a root is trusted for itself: its own signature proves nothing
-        name = (attrs.get("signature_algorithm") or {}).get("name") or ""
+        name = text(mapping(attrs, "signature_algorithm") or {}, "name") or ""
         if re.search("sha1|md5", name, re.IGNORECASE):
             yield _place(certificate_name(o), f"signature {name}", o)
 
 
 def _tls_no_pfs(observations):
     for o in _known(observations, AssetKind.PROTOCOL):
-        if o.attributes.get("version") not in _BEFORE_TLS13:
+        if (version := text(o.attributes, "version")) not in _BEFORE_TLS13:
             continue
-        names = {suite["name"] for suite in o.attributes.get("cipher_suites") or () if suite.get("name")}
+        names = {text(suite, "name") for suite in mappings(o.attributes, "cipher_suites") or ()} - {None, ""}
         static = sorted(n for n in names if not {"ECDHE", "DHE"} & set(n.split("_")))
         if static:
-            yield _place(o.attributes["version"], ", ".join(static), o)
+            yield _place(version, ", ".join(static), o)
 
 
 def _dmarc_unknown(observations: Sequence[Observation]) -> Iterator[str]:
@@ -143,15 +147,17 @@ def _dmarc_unknown(observations: Sequence[Observation]) -> Iterator[str]:
 
 def _dmarc_weak(observations):
     records = [o for o in _known(observations, AssetKind.MAIL_POLICY)
-               if o.attributes.get("policy") == "dmarc" and o.attributes.get("domain")]
+               if text(o.attributes, "policy") == "dmarc" and text(o.attributes, "domain")]
     # A parent domain provides the policy, or may do so when its own lookup failed.
-    parents = {o.attributes["domain"] for o in records if o.attributes.get("present")} | {*_dmarc_unknown(observations)}
+    parents = {text(o.attributes, "domain") for o in records if flag(o.attributes, "present") is not False}
+    parents |= {*_dmarc_unknown(observations)}
     for o in records:
-        domain, present = o.attributes["domain"], o.attributes.get("present")
+        domain, present = text(o.attributes, "domain"), flag(o.attributes, "present")
         if present is False and not any(domain.endswith(f".{parent}") for parent in parents):
             yield _place(domain, "aucun enregistrement DMARC", o)
-        elif present and "dmarc_policy" in o.attributes:
-            policy = o.attributes["dmarc_policy"]
+        elif present and (o.attributes.get("dmarc_policy", 0) is None
+                          or text(o.attributes, "dmarc_policy") is not None):
+            policy = o.attributes["dmarc_policy"]  # None: the record has no p= tag
             if not policy:
                 yield _place(domain, f"aucune règle « p= » : {_AS_NONE}", o)
             elif policy.lower() == "none":
@@ -163,14 +169,14 @@ def _dmarc_weak(observations):
 def _tlsa_unsigned(observations):
     details = {"unsigned": "zone non signée", "island": "zone signée sans DS chez le parent"}
     for o in _known(observations, AssetKind.DANE):
-        if o.attributes.get("present") and o.attributes.get("dnssec") in details:
-            yield _place(o.attributes.get("name") or o.key, details[o.attributes["dnssec"]], o)
+        if flag(o.attributes, "present") and (state := text(o.attributes, "dnssec")) in details:
+            yield _place(text(o.attributes, "name") or o.key, details[state], o)
 
 
 def _dnssec_no_ds(observations):
     for o in _known(observations, AssetKind.DNSSEC_ZONE):
-        if o.attributes.get("present") and o.attributes.get("ds_records") == []:  # None: lookup failed
-            yield _place(o.attributes.get("domain") or o.key, "clés publiées, aucun DS chez le parent", o)
+        if flag(o.attributes, "present") and texts(o.attributes, "ds_records") == ():  # None: lookup failed
+            yield _place(text(o.attributes, "domain") or o.key, "clés publiées, aucun DS chez le parent", o)
 
 
 def _tls_no_13(observations):
@@ -179,7 +185,7 @@ def _tls_no_13(observations):
                                      or o.kind is AssetKind.PROTOCOL and o.key.endswith(":TLSv1.3")) for o in group):
             continue
         protocols = list(_known(group, AssetKind.PROTOCOL))
-        accepted = {o.attributes.get("version") for o in protocols}
+        accepted = {text(o.attributes, "version") for o in protocols}
         older = [v for v in _BEFORE_TLS13 if v in accepted]
         if older and "TLSv1.3" not in accepted:
             yield _place("TLS", f"versions acceptées : {', '.join(older)}", *protocols)
@@ -187,8 +193,8 @@ def _tls_no_13(observations):
 
 def _pqc_none(observations):
     for group in _by_target([o for o in observations if o.kind is AssetKind.TLS_GROUP]):
-        if all(o.determined and o.attributes.get("pqc") == "none" for o in group):
-            names = sorted({o.attributes.get("group") or o.key for o in group})
+        if all(o.determined and text(o.attributes, "pqc") == "none" for o in group):
+            names = sorted({text(o.attributes, "group") or o.key for o in group})
             yield _place("Échange de clés", f"groupes acceptés : {', '.join(names)}", *group)
 
 

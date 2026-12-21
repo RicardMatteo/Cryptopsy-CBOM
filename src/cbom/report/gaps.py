@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from cbom.core.model import AssetKind, Observation
 from cbom.core.store import RunState, RunStatus
-from cbom.report.values import partial_gaps
+from cbom.report.values import partial_gaps, policy, text
 
 WHOLE_TARGET = "Cible entière"
 UNEXPLAINED = "Ce contrôle n'a pas abouti."
@@ -98,10 +98,10 @@ def explain(reason: str) -> str:
 
 def _control(o: Observation) -> str:
     if o.kind is AssetKind.PROTOCOL:
-        match = re.fullmatch(r"(SSL|TLS)v(\d)(?:\.(\d))?", o.attributes.get("version") or o.key.rpartition(":")[2])
+        match = re.fullmatch(r"(SSL|TLS)v(\d)(?:\.(\d))?", text(o.attributes, "version") or o.key.rpartition(":")[2])
         return f"{match[1]} {match[2]}.{match[3] or 0}" if match else _CONTROLS[o.kind]
     if o.kind is AssetKind.MAIL_POLICY:
-        return _POLICIES.get(o.attributes.get("policy") or o.key.partition(":")[0], _CONTROLS[o.kind])
+        return _POLICIES.get(policy(o), _CONTROLS[o.kind])
     if o.kind is AssetKind.COLLECTOR_ERROR:
         if o.source.startswith("tls."):
             return _CONTROLS[AssetKind.SERVICE]

@@ -1,6 +1,6 @@
 """Everything the report shows, computed from one stored run. Observed values stay raw: rendering escapes them."""
 import json
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -11,6 +11,7 @@ from cbom.report.coverage import Coverage, measure
 from cbom.report.findings import Finding, certificate_name, evaluate
 from cbom.report.gaps import WHOLE_TARGET, Gap, collect
 from cbom.report.rules import RULES_VERSION, Level
+from cbom.report.values import flag, mapping, mappings, number, policy, text, texts
 
 PRESENT, ABSENT = "présent", "absent"
 UNCHECKED = "non vérifié"
@@ -72,12 +73,15 @@ def _merged(observations: Iterable[Observation],
         groups.setdefault(key(o), []).append(o)
     for group in groups.values():
         chosen = max(group, key=lambda o: (o.confidence is Confidence.HIGH, o.observed_at,
-                                           json.dumps(o.attributes, sort_keys=True)))
+                                           json.dumps(o.attributes, sort_keys=True, default=str)))
         yield chosen, ", ".join(sorted({o.target for o in group}))
 
 
 def _text(value: object) -> str:
-    return NOT_RECORDED if value is None or value == "" else str(value)
+    """A stored text or number; anything else, or nothing, was not recorded in a readable form."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)) or value == "":
+        return NOT_RECORDED
+    return str(value)
 
 
 def _lines(values: Iterable[str]) -> Cell:
@@ -87,42 +91,42 @@ def _lines(values: Iterable[str]) -> Cell:
 
 
 def _state(o: Observation) -> str:
-    return {True: PRESENT, False: ABSENT}.get(o.attributes.get("present"), NOT_RECORDED)
+    return {True: PRESENT, False: ABSENT}.get(flag(o.attributes, "present"), NOT_RECORDED)
 
 
 def _records(o: Observation) -> str:
-    if o.attributes.get("present") is False:
+    if flag(o.attributes, "present") is False:
         return NOT_APPLICABLE
-    return _lines(o.attributes.get("records") or ()) or NOT_RECORDED
+    return _lines(texts(o.attributes, "records") or ()) or NOT_RECORDED
 
 
 def _day(value: object) -> str:
     try:
-        return f"{datetime.fromisoformat(value):%d/%m/%Y}"
-    except (TypeError, ValueError):
+        return f"{datetime.fromisoformat(value):%d/%m/%Y}" if isinstance(value, str) else NOT_RECORDED
+    except ValueError:
         return _text(value)
 
 
-def _key_type(attrs: dict) -> str:
-    size = attrs.get("size")
-    text = _text(attrs.get("algorithm")) + (f" {size} bits" if size is not None else "")
-    return f"{text} ({attrs['curve']})" if attrs.get("curve") else text
+def _key_type(attrs: Mapping) -> str:
+    size, curve = number(attrs, "size"), text(attrs, "curve")
+    described = _text(text(attrs, "algorithm")) + (f" {size} bits" if size is not None else "")
+    return f"{described} ({curve})" if curve else described
 
 
 def _certificates(observations):
     for o, seen in _merged(_of_kind(observations, AssetKind.CERTIFICATE)):
         attrs = o.attributes
         yield (certificate_name(o), _text(attrs.get("issuer")), _day(attrs.get("not_after")),
-               _key_type(attrs.get("public_key") or {}),
-               _text((attrs.get("signature_algorithm") or {}).get("name")), seen)
+               _key_type(mapping(attrs, "public_key") or {}),
+               _text((mapping(attrs, "signature_algorithm") or {}).get("name")), seen)
 
 
 def _keys(observations):
     """One row per public key: a renewed certificate often keeps it."""
-    holders = [o for o in _of_kind(observations, AssetKind.CERTIFICATE) if o.attributes.get("public_key")]
+    holders = [o for o in _of_kind(observations, AssetKind.CERTIFICATE) if mapping(o.attributes, "public_key")]
 
     def key_id(o: Observation) -> str:
-        return o.attributes["public_key"].get("spki_sha256") or o.key
+        return text(o.attributes["public_key"], "spki_sha256") or o.key
 
     names: dict[str, set[str]] = {}
     for o in holders:
@@ -135,9 +139,10 @@ def _keys(observations):
 def _protocols(observations):
     for o, target in _merged(_of_kind(observations, AssetKind.PROTOCOL), lambda o: f"{o.target} {o.key}"):
         attrs = o.attributes
-        suites = (s.get("name") or s.get("openssl_name") for s in attrs.get("cipher_suites") or ())
-        yield (target, _text(attrs.get("version")), _text(", ".join(filter(None, suites))),
-               _text(attrs.get("address")))
+        suites = mappings(attrs, "cipher_suites")
+        names = (text(s, "name") or text(s, "openssl_name") for s in suites or ())
+        accepted = NOT_RECORDED if suites is None else _text(", ".join(filter(None, names)))
+        yield target, _text(attrs.get("version")), accepted, _text(attrs.get("address"))
 
 
 _GROUP_TYPES = {"elliptic-curve": "courbe elliptique", "finite-field-dh": "Diffie-Hellman sur corps fini",
@@ -147,8 +152,8 @@ _PQC = {"none": "non", "hybrid": "oui, hybride", "pure": "oui, seul"}
 
 def _groups(observations):
     for o, seen in _merged(_of_kind(observations, AssetKind.TLS_GROUP)):
-        kind, pqc = o.attributes.get("group_type"), o.attributes.get("pqc")
-        yield (o.attributes.get("group") or o.key, _text(_GROUP_TYPES.get(kind, kind)), _text(_PQC.get(pqc, pqc)),
+        kind, pqc = text(o.attributes, "group_type"), text(o.attributes, "pqc")
+        yield (text(o.attributes, "group") or o.key, _text(_GROUP_TYPES.get(kind, kind)), _text(_PQC.get(pqc, pqc)),
                seen)
 
 
@@ -156,34 +161,33 @@ def _dnssec(observations):
     keys: dict[str, set[str]] = {}
     for o in _of_kind(observations, AssetKind.DNSSEC_KEY):
         attrs = o.attributes
-        size = f" {attrs['size']} bits" if attrs.get("size") is not None else ""
-        algorithm = attrs.get("algorithm_name") or attrs.get("algorithm")
+        size = f" {number(attrs, 'size')} bits" if number(attrs, "size") is not None else ""
+        algorithm = text(attrs, "algorithm_name") or number(attrs, "algorithm")
         keys.setdefault(_domain(o), set()).add(
             f"{_text(attrs.get('role'))} {_text(attrs.get('key_tag'))}, {_text(algorithm)}{size}")
     zones = {_domain(o): o for o, _ in _merged(_of_kind(observations, AssetKind.DNSSEC_ZONE))}
     for domain in zones.keys() | keys.keys():
         zone = zones.get(domain)
-        state, ds = (_state(zone), zone.attributes.get("ds_records")) if zone else (UNCHECKED, None)
+        state, ds = (_state(zone), texts(zone.attributes, "ds_records")) if zone else (UNCHECKED, None)
         none = NOT_APPLICABLE if state == ABSENT else NOT_RECORDED
         yield (domain, state, UNCHECKED if ds is None else _lines(ds) or ABSENT,
                _lines(keys.get(domain, ())) or none)
 
 
 def _domain(o: Observation) -> str:
-    return o.attributes.get("domain") or o.target.partition("://")[2]
+    return text(o.attributes, "domain") or o.target.partition("://")[2]
 
 
 def _dkim(observations):
     for o, _ in _merged(_of_kind(observations, AssetKind.DKIM_KEY)):
         attrs = o.attributes
-        state = {True: "révoquée", False: "publiée"}.get(attrs.get("revoked"), NOT_RECORDED)
-        yield (_domain(o), attrs.get("selector") or o.key.rpartition(":")[2], _key_type(attrs),
+        state = {True: "révoquée", False: "publiée"}.get(flag(attrs, "revoked"), NOT_RECORDED)
+        yield (_domain(o), text(attrs, "selector") or o.key.rpartition(":")[2], _key_type(attrs),
                state if o.confidence is Confidence.HIGH else f"{state}, à confirmer")
 
 
-def _policies(observations: Sequence[Observation], policy: str) -> Iterator[Observation]:
-    return (o for o, _ in _merged(_of_kind(observations, AssetKind.MAIL_POLICY))
-            if (o.attributes.get("policy") or o.key.partition(":")[0]) == policy)
+def _policies(observations: Sequence[Observation], name: str) -> Iterator[Observation]:
+    return (o for o, _ in _merged(_of_kind(observations, AssetKind.MAIL_POLICY)) if policy(o) == name)
 
 
 def _spf(observations):
@@ -193,13 +197,14 @@ def _spf(observations):
 
 def _dmarc(observations):
     for o in _policies(observations, "dmarc"):
-        if o.attributes.get("present") is False:
-            policy = NOT_APPLICABLE
-        elif "dmarc_policy" in o.attributes:
-            policy = o.attributes["dmarc_policy"] or "aucune règle « p= »"
-        else:
-            policy = NOT_RECORDED
-        yield _domain(o), _state(o), policy, _records(o)
+        rule = o.attributes.get("dmarc_policy", 0)
+        if flag(o.attributes, "present") is False:
+            rule = NOT_APPLICABLE
+        elif rule is None or rule == "":
+            rule = "aucune règle « p= »"
+        elif not isinstance(rule, str):
+            rule = NOT_RECORDED  # missing from an older database, or unreadable
+        yield _domain(o), _state(o), rule, _records(o)
 
 
 _ZONE_STATES = {"signed": "zone signée", "unsigned": "zone non signée", "undetermined": UNCHECKED,
@@ -209,23 +214,25 @@ _ZONE_STATES = {"signed": "zone signée", "unsigned": "zone non signée", "undet
 def _dane(observations):
     for o, seen in _merged(_of_kind(observations, AssetKind.DANE)):
         attrs = o.attributes
-        if attrs.get("present") is False:
+        if flag(attrs, "present") is False:
             records = dnssec = NOT_APPLICABLE
         else:
             records = _lines(" ".join(_text(r.get(f)) for f in ("usage", "selector", "matching_type", "data"))
-                             for r in attrs.get("records") or ()) or NOT_RECORDED
-            dnssec = _text(_ZONE_STATES.get(attrs.get("dnssec"), attrs.get("dnssec")))
-        yield attrs.get("name") or o.key.partition(":")[2], _state(o), records, dnssec, seen
+                             for r in mappings(attrs, "records") or ()) or NOT_RECORDED
+            state = text(attrs, "dnssec")
+            dnssec = _text(_ZONE_STATES.get(state, state))
+        yield text(attrs, "name") or o.key.partition(":")[2], _state(o), records, dnssec, seen
 
 
 def _mta_sts(observations):
     for o in _policies(observations, "mta-sts"):
-        if o.attributes.get("present") is False:
+        if flag(o.attributes, "present") is False:
             mode = servers = NOT_APPLICABLE
         else:
-            policy = o.attributes.get("sts_policy")  # None: the policy could not be read
-            mode = UNCHECKED if policy is None else _text(policy.get("mode"))
-            servers = UNCHECKED if policy is None else _text(", ".join(policy.get("mx") or ()))
+            sts = mapping(o.attributes, "sts_policy")  # None: the policy could not be read
+            mx = None if sts is None else texts(sts, "mx")
+            mode = UNCHECKED if sts is None else _text(text(sts, "mode"))
+            servers = UNCHECKED if sts is None else NOT_RECORDED if mx is None else _text(", ".join(mx))
         yield "MTA-STS", _domain(o), _state(o), mode, servers, _records(o)
     for o in _policies(observations, "tls-rpt"):
         yield "TLS-RPT", _domain(o), _state(o), NOT_APPLICABLE, NOT_APPLICABLE, _records(o)
@@ -299,7 +306,7 @@ def _not_finished(target: str, run: RunInfo) -> Iterator[Observation]:
 def _pqc(observations: Sequence[Observation], findings: Sequence[Finding], targets: Iterable[str]) -> Pqc:
     tls = {t for t in targets if _kind(t) in _TLS_KINDS}
     hybrid = tls & {o.target for o in _of_kind(observations, AssetKind.TLS_GROUP)
-                    if o.attributes.get("pqc") in ("hybrid", "pure")}
+                    if text(o.attributes, "pqc") in ("hybrid", "pure")}
     none = tls & {p.target for f in findings if f.rule.id == "pqc-none" for p in f.places}
     return Pqc(*(tuple(sorted(group)) for group in (hybrid, none, tls - hybrid - none)))
 

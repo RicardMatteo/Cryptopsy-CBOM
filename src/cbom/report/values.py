@@ -90,6 +90,10 @@ def proves(o: Observation) -> bool:
             return False
         if present and o.kind is AssetKind.DANE:
             return bool(mappings(attrs, "records"))
+        if present and o.kind is AssetKind.MAIL_POLICY and policy(o) == "mta-sts":
+            sts = mapping(attrs, "sts_policy") or {}
+            return text(sts, "mode") is not None and ("mx" not in sts or texts(sts, "mx") is not None)
         if present and o.kind is AssetKind.MAIL_POLICY and policy(o) == "dmarc":
-            return "dmarc_policy" in attrs and (attrs["dmarc_policy"] is None or text(attrs, "dmarc_policy") is not None)
+            rule = attrs.get("dmarc_policy", 0)  # None: a record without p=
+            return rule is None or isinstance(rule, str)
     return True

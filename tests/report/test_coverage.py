@@ -33,7 +33,8 @@ def service(target=A):
 
 
 def domain():
-    return [obs(AssetKind.DNSSEC_ZONE, DNS, present=False), obs(AssetKind.DKIM_KEY, DNS, algorithm="RSA", revoked=False),
+    return [obs(AssetKind.DNSSEC_ZONE, DNS, present=False),
+            obs(AssetKind.DKIM_KEY, DNS, algorithm="RSA", revoked=False),
             *(policy(p, **POLICY.get(p, {})) for p in ("spf", "dmarc", "mta-sts", "tls-rpt"))]
 
 
