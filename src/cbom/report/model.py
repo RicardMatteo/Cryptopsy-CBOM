@@ -1,0 +1,347 @@
+"""Everything the report shows, computed from one stored run. Observed values stay raw: rendering escapes them."""
+import json
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+
+from cbom.core.model import AssetKind, Confidence, Observation, undetermined
+from cbom.core.scope import TargetsFileError, normalize_host, parse_targets_file
+from cbom.core.store import RunInfo, RunState, RunStatus
+from cbom.report.findings import Finding, certificate_name, evaluate
+from cbom.report.gaps import WHOLE_TARGET, Gap, collect
+from cbom.report.rules import RULES_VERSION, Level
+
+PRESENT, ABSENT = "présent", "absent"
+UNCHECKED = "non vérifié"
+NOT_RECORDED = "non enregistré"  # the attribute is missing from the stored row
+NOT_APPLICABLE = "sans objet"
+_TLS_KINDS = ("tls", "smtp", "imap")
+_TARGET_KINDS = {**dict.fromkeys(_TLS_KINDS, True), "dns": False}  # kind -> takes a port
+
+
+@dataclass(frozen=True)
+class Pqc:
+    """Every TLS target in exactly one list."""
+    hybrid: tuple[str, ...]
+    none: tuple[str, ...]
+    unknown: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Table:
+    id: str
+    title: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    empty: str  # what to say when there is no row
+
+
+@dataclass(frozen=True)
+class Report:
+    scope: tuple[str, ...]
+    run_id: str
+    started_at: str
+    target_count: int
+    status: RunStatus
+    status_text: str
+    rules_version: str
+    findings: tuple[Finding, ...]
+    counts: tuple[tuple[Level, int], ...]
+    pqc: Pqc
+    inventory: tuple[Table, ...]
+    gaps: tuple[Gap, ...]
+    method: tuple[tuple[str, str], ...]
+
+
+Row = tuple[str, ...]
+Rows = Callable[[Sequence[Observation]], Iterable[Row]]
+
+
+def _of_kind(observations: Sequence[Observation], kind: AssetKind) -> list[Observation]:
+    return [o for o in observations if o.kind is kind and o.determined]
+
+
+def _merged(observations: Iterable[Observation],
+            key: Callable[[Observation], str] = lambda o: o.key) -> Iterator[tuple[Observation, str]]:
+    """One (observation, targets) per key, whatever the input order."""
+    groups: dict[str, list[Observation]] = {}
+    for o in observations:
+        groups.setdefault(key(o), []).append(o)
+    for group in groups.values():
+        chosen = max(group, key=lambda o: (o.confidence is Confidence.HIGH, o.observed_at,
+                                           json.dumps(o.attributes, sort_keys=True)))
+        yield chosen, ", ".join(sorted({o.target for o in group}))
+
+
+def _text(value: object) -> str:
+    return NOT_RECORDED if value is None or value == "" else str(value)
+
+
+def _state(o: Observation) -> str:
+    return {True: PRESENT, False: ABSENT}.get(o.attributes.get("present"), NOT_RECORDED)
+
+
+def _records(o: Observation) -> str:
+    if o.attributes.get("present") is False:
+        return NOT_APPLICABLE
+    return _text("\n".join(o.attributes.get("records") or ()))
+
+
+def _day(value: object) -> str:
+    try:
+        return f"{datetime.fromisoformat(value):%d/%m/%Y}"
+    except (TypeError, ValueError):
+        return _text(value)
+
+
+def _key_type(attrs: dict) -> str:
+    size = attrs.get("size")
+    text = _text(attrs.get("algorithm")) + (f" {size} bits" if size is not None else "")
+    return f"{text} ({attrs['curve']})" if attrs.get("curve") else text
+
+
+def _certificates(observations):
+    for o, seen in _merged(_of_kind(observations, AssetKind.CERTIFICATE)):
+        attrs = o.attributes
+        yield (certificate_name(o), _text(attrs.get("issuer")), _day(attrs.get("not_after")),
+               _key_type(attrs.get("public_key") or {}),
+               _text((attrs.get("signature_algorithm") or {}).get("name")), seen)
+
+
+def _keys(observations):
+    """One row per public key: a renewed certificate often keeps it."""
+    holders = [o for o in _of_kind(observations, AssetKind.CERTIFICATE) if o.attributes.get("public_key")]
+
+    def key_id(o: Observation) -> str:
+        return o.attributes["public_key"].get("spki_sha256") or o.key
+
+    names: dict[str, set[str]] = {}
+    for o in holders:
+        names.setdefault(key_id(o), set()).add(certificate_name(o))
+    for o, seen in _merged(holders, key_id):
+        key = o.attributes["public_key"]
+        yield _key_type(key), _text(key.get("spki_sha256")), ", ".join(sorted(names[key_id(o)])), seen
+
+
+def _protocols(observations):
+    for o, target in _merged(_of_kind(observations, AssetKind.PROTOCOL), lambda o: f"{o.target} {o.key}"):
+        attrs = o.attributes
+        suites = (s.get("name") or s.get("openssl_name") for s in attrs.get("cipher_suites") or ())
+        yield (target, _text(attrs.get("version")), _text(", ".join(filter(None, suites))),
+               _text(attrs.get("address")))
+
+
+_GROUP_TYPES = {"elliptic-curve": "courbe elliptique", "finite-field-dh": "Diffie-Hellman sur corps fini",
+                "post-quantum": "post-quantique", "post-quantum-hybrid": "hybride"}
+_PQC = {"none": "non", "hybrid": "oui, hybride", "pure": "oui, seul"}
+
+
+def _groups(observations):
+    for o, seen in _merged(_of_kind(observations, AssetKind.TLS_GROUP)):
+        kind, pqc = o.attributes.get("group_type"), o.attributes.get("pqc")
+        yield (o.attributes.get("group") or o.key, _text(_GROUP_TYPES.get(kind, kind)), _text(_PQC.get(pqc, pqc)),
+               seen)
+
+
+def _dnssec(observations):
+    keys: dict[str, set[str]] = {}
+    for o in _of_kind(observations, AssetKind.DNSSEC_KEY):
+        attrs = o.attributes
+        size = f" {attrs['size']} bits" if attrs.get("size") is not None else ""
+        algorithm = attrs.get("algorithm_name") or attrs.get("algorithm")
+        keys.setdefault(_domain(o), set()).add(
+            f"{_text(attrs.get('role'))} {_text(attrs.get('key_tag'))}, {_text(algorithm)}{size}")
+    zones = {_domain(o): o for o, _ in _merged(_of_kind(observations, AssetKind.DNSSEC_ZONE))}
+    for domain in zones.keys() | keys.keys():
+        zone = zones.get(domain)
+        state, ds = (_state(zone), zone.attributes.get("ds_records")) if zone else (UNCHECKED, None)
+        none = NOT_APPLICABLE if state == ABSENT else NOT_RECORDED
+        yield (domain, state, UNCHECKED if ds is None else "\n".join(ds) or ABSENT,
+               "\n".join(sorted(keys.get(domain, ()))) or none)
+
+
+def _domain(o: Observation) -> str:
+    return o.attributes.get("domain") or o.target.partition("://")[2]
+
+
+def _dkim(observations):
+    for o, _ in _merged(_of_kind(observations, AssetKind.DKIM_KEY)):
+        attrs = o.attributes
+        state = {True: "révoquée", False: "publiée"}.get(attrs.get("revoked"), NOT_RECORDED)
+        yield (_domain(o), attrs.get("selector") or o.key.rpartition(":")[2], _key_type(attrs),
+               state if o.confidence is Confidence.HIGH else f"{state}, à confirmer")
+
+
+def _policies(observations: Sequence[Observation], policy: str) -> Iterator[Observation]:
+    return (o for o, _ in _merged(_of_kind(observations, AssetKind.MAIL_POLICY))
+            if (o.attributes.get("policy") or o.key.partition(":")[0]) == policy)
+
+
+def _spf(observations):
+    for o in _policies(observations, "spf"):
+        yield _domain(o), _state(o), _records(o)
+
+
+def _dmarc(observations):
+    for o in _policies(observations, "dmarc"):
+        if o.attributes.get("present") is False:
+            policy = NOT_APPLICABLE
+        elif "dmarc_policy" in o.attributes:
+            policy = o.attributes["dmarc_policy"] or "aucune règle « p= »"
+        else:
+            policy = NOT_RECORDED
+        yield _domain(o), _state(o), policy, _records(o)
+
+
+_ZONE_STATES = {"signed": "zone signée", "unsigned": "zone non signée", "undetermined": UNCHECKED,
+                "island": "zone signée sans DS chez le parent"}
+
+
+def _dane(observations):
+    for o, seen in _merged(_of_kind(observations, AssetKind.DANE)):
+        attrs = o.attributes
+        if attrs.get("present") is False:
+            records = dnssec = NOT_APPLICABLE
+        else:
+            records = _text("\n".join(" ".join(_text(r.get(f)) for f in ("usage", "selector", "matching_type", "data"))
+                                      for r in attrs.get("records") or ()))
+            dnssec = _text(_ZONE_STATES.get(attrs.get("dnssec"), attrs.get("dnssec")))
+        yield attrs.get("name") or o.key.partition(":")[2], _state(o), records, dnssec, seen
+
+
+def _mta_sts(observations):
+    for o in _policies(observations, "mta-sts"):
+        if o.attributes.get("present") is False:
+            mode = servers = NOT_APPLICABLE
+        else:
+            policy = o.attributes.get("sts_policy")  # None: the policy could not be read
+            mode = UNCHECKED if policy is None else _text(policy.get("mode"))
+            servers = UNCHECKED if policy is None else _text(", ".join(policy.get("mx") or ()))
+        yield "MTA-STS", _domain(o), _state(o), mode, servers, _records(o)
+    for o in _policies(observations, "tls-rpt"):
+        yield "TLS-RPT", _domain(o), _state(o), NOT_APPLICABLE, NOT_APPLICABLE, _records(o)
+
+
+# id, title, columns, rows, sentence when empty, beginnings of the controls that feed the table, target kinds
+_SERVICE = "Service TLS"
+_ANY = "Contrôle interrompu"
+_TABLES: tuple[tuple[str, str, tuple[str, ...], Rows, str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("certificats", "Certificats", ("Nom", "Émetteur", "Expire le", "Clé", "Signature", "Vu sur"), _certificates,
+     "Aucun certificat n'a été observé.", (_SERVICE, "Certificat"), _TLS_KINDS),
+    ("cles", "Clés publiques des certificats", ("Clé", "Empreinte SHA-256", "Certificats", "Vu sur"), _keys,
+     "Aucune clé de certificat n'a été observée.", (_SERVICE, "Certificat"), _TLS_KINDS),
+    ("protocoles", "Protocoles et suites", ("Service", "Version", "Suites acceptées", "Adresse testée"), _protocols,
+     "Aucune version de TLS n'a été observée.", (_SERVICE, "Version de TLS", "TLS ", "SSL "), _TLS_KINDS),
+    ("groupes", "Groupes d'échange de clés", ("Groupe", "Type", "Post-quantique", "Vu sur"), _groups,
+     "Aucun groupe d'échange de clés n'a été observé.", (_SERVICE, "Échange de clés"), _TLS_KINDS),
+    ("dnssec", "DNSSEC", ("Domaine", "DNSSEC", "DS chez le parent", "Clés publiées"), _dnssec,
+     "Aucune information DNSSEC n'a été observée.", ("DNSSEC",), ("dns",)),
+    ("dkim", "DKIM", ("Domaine", "Sélecteur", "Clé", "État"), _dkim,
+     "Aucune clé DKIM n'a été observée.", ("DKIM",), ("dns",)),
+    ("spf", "SPF", ("Domaine", "État", "Enregistrement"), _spf,
+     "Aucune information SPF n'a été observée.", ("SPF", "Politique"), ("dns",)),
+    ("dmarc", "DMARC", ("Domaine", "État", "Règle", "Enregistrement"), _dmarc,
+     "Aucune information DMARC n'a été observée.", ("DMARC", "SPF et DMARC", "Politique"), ("dns",)),
+    ("dane", "DANE", ("Nom", "État", "Enregistrements TLSA", "DNSSEC", "Vu sur"), _dane,
+     "Aucune information DANE n'a été observée.", ("DANE",), _TLS_KINDS),
+    ("mta-sts", "MTA-STS et TLS-RPT", ("Contrôle", "Domaine", "État", "Mode", "Serveurs autorisés", "Enregistrement"),
+     _mta_sts, "Aucune information MTA-STS ou TLS-RPT n'a été observée.", ("MTA-STS", "TLS-RPT", "Politique"),
+     ("dns",)),
+)
+
+
+def _kind(target: str) -> str:
+    return target.partition("://")[0]
+
+
+def _inventory(observations: Sequence[Observation], gaps: Sequence[Gap]) -> tuple[Table, ...]:
+    tables = []
+    for table_id, title, columns, rows, empty, controls, kinds in _TABLES:
+        if any(_kind(g.target) in kinds if g.control in (WHOLE_TARGET, _ANY) else g.control.startswith(controls)
+               for g in gaps):
+            empty += " Ce contrôle n'a pas abouti partout : voir « Non vérifié »."
+        tables.append(Table(table_id, title, columns, tuple(sorted(set(rows(observations)))), empty))
+    return tuple(tables)
+
+
+def _declared(targets_text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(scope, targets) of the targets file stored with the run; without targets if it cannot be parsed."""
+    try:
+        parsed = parse_targets_file(targets_text, kinds=_TARGET_KINDS)
+        return parsed.scope, tuple(t.uri for t in parsed.targets)
+    except TargetsFileError:
+        lines = (line.split("#", 1)[0].split() for line in targets_text.splitlines())
+        return tuple(dict.fromkeys(normalize_host(w[1]) for w in lines if len(w) == 2 and w[0] == "scope")), ()
+
+
+def _not_finished(target: str, run: RunInfo) -> Iterator[Observation]:
+    """What an unprocessed target leaves unknown, so that no rule takes it for an absence."""
+    kind, _, host = target.partition("://")
+    unknown = ((AssetKind.MAIL_POLICY, f"dmarc:{host}"),) if kind == "dns" else (
+        (AssetKind.SERVICE, f"service:{target}"), (AssetKind.TLS_GROUP, f"tls-group:unknown:{target}"))
+    for asset, key in unknown:
+        yield undetermined(asset, key, target, "report", "target not finished", run.started_at)
+
+
+def _pqc(observations: Sequence[Observation], findings: Sequence[Finding], targets: Iterable[str]) -> Pqc:
+    tls = {t for t in targets if _kind(t) in _TLS_KINDS}
+    hybrid = tls & {o.target for o in _of_kind(observations, AssetKind.TLS_GROUP)
+                    if o.attributes.get("pqc") in ("hybrid", "pure")}
+    none = tls & {p.target for f in findings if f.rule.id == "pqc-none" for p in f.places}
+    return Pqc(*(tuple(sorted(group)) for group in (hybrid, none, tls - hybrid - none)))
+
+
+def _count(number: int, singular: str, plural: str) -> str:
+    return f"{number} {singular if number < 2 else plural}"
+
+
+def _status_text(state: RunState, gaps: Sequence[Gap]) -> str:
+    if state.status is RunStatus.COMPLETE:
+        text = f"Scan terminé : {_count(state.planned, 'cible prévue, traitée', 'cibles prévues, toutes traitées')}."
+    elif state.status is RunStatus.UNKNOWN:
+        text = ("Cette base n'indique pas si le scan est allé à son terme : rien ne prouve que toutes les cibles "
+                "prévues ont été traitées.")
+    elif state.missing:
+        text = (f"Scan interrompu : {_count(len(state.missing), 'cible', 'cibles')} sur {state.planned} sans contrôle "
+                "complet. Les résultats sont partiels.")
+    else:
+        text = "Scan interrompu avant sa clôture : toutes les cibles prévues ont pourtant été traitées."
+    if gaps:
+        text += (f" La partie « Non vérifié » contient {_count(len(gaps), 'élément', 'éléments')} : l'absence de "
+                 "constat sur ces points ne signifie pas que tout va bien.")
+    return text
+
+
+_METHOD = (
+    ("Ce que l'outil regarde",
+     "Pour chaque service déclaré (TLS direct, SMTP et IMAP avec STARTTLS) : les certificats présentés, les versions "
+     "de TLS et les suites acceptées, les groupes d'échange de clés et l'enregistrement DANE. Pour chaque domaine "
+     "déclaré : DNSSEC, DKIM, SPF, DMARC, MTA-STS et TLS-RPT. Seules les cibles approuvées avant le scan sont "
+     "contactées."),
+    ("Ce que l'outil ne regarde pas",
+     "SSH, les applications mobiles, le JavaScript des sites et le réseau interne ne sont pas couverts. Chaque service "
+     "est inventorié sur une seule de ses adresses. Les clés DKIM ne sont cherchées que sous des noms de sélecteurs "
+     "courants : d'autres peuvent exister."),
+    ("Comment lire la confiance",
+     "Un élément confirmé a été observé directement pendant le scan. Un élément à confirmer repose sur un indice plus "
+     "faible : vérifiez-le avant d'agir. Ce qui n'a pas pu être contrôlé ne donne jamais lieu à un constat et figure "
+     "dans « Non vérifié », avec la raison. Les résultats décrivent l'état à la date du scan."),
+)
+
+
+def build_report(observations: Sequence[Observation], run: RunInfo, state: RunState) -> Report:
+    scope, declared = _declared(run.targets_text)
+    observed = {o.target for o in observations}
+    if state.status is RunStatus.UNKNOWN:  # older database: the targets file is the only trace of what was planned
+        state = replace(state, missing=tuple(t for t in declared if t not in observed))
+    targets = observed | {*declared, *state.missing}
+    findings = evaluate([*observations, *(o for target in state.missing for o in _not_finished(target, run))])
+    gaps = collect(observations, state)
+    return Report(
+        scope=scope, run_id=run.run_id,
+        started_at=f"{run.started_at.astimezone(UTC):%d/%m/%Y à %H:%M} UTC",
+        target_count=state.planned or len(targets),
+        status=state.status, status_text=_status_text(state, gaps), rules_version=RULES_VERSION,
+        findings=findings, counts=tuple((level, sum(f.rule.level is level for f in findings)) for level in Level),
+        pqc=_pqc(observations, findings, targets), inventory=_inventory(observations, gaps), gaps=gaps,
+        method=_METHOD)

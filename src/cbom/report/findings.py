@@ -48,7 +48,7 @@ def _by_target(observations: Sequence[Observation]) -> Iterator[list[Observation
     yield from targets.values()
 
 
-def _certificate_name(o: Observation) -> str:
+def certificate_name(o: Observation) -> str:
     attrs = o.attributes
     return attrs.get("common_name") or next(iter(attrs.get("san_dns") or ()), None) or attrs.get("subject") or o.key
 
@@ -73,13 +73,13 @@ def _expiry(observations: Sequence[Observation]) -> Iterator[tuple[Observation, 
 def _cert_expired(observations):
     for o, not_after in _expiry(observations):
         if not_after < o.observed_at:
-            yield _place(_certificate_name(o), f"expiré le {not_after:%d/%m/%Y}", o)
+            yield _place(certificate_name(o), f"expiré le {not_after:%d/%m/%Y}", o)
 
 
 def _cert_expiring(observations):
     for o, not_after in _expiry(observations):
         if o.observed_at <= not_after <= o.observed_at + EXPIRY_NOTICE:
-            yield _place(_certificate_name(o), f"expire le {not_after:%d/%m/%Y}", o)
+            yield _place(certificate_name(o), f"expire le {not_after:%d/%m/%Y}", o)
 
 
 def _rsa_keys(observations: Sequence[Observation]) -> Iterator[tuple[Observation, str, int]]:
@@ -89,7 +89,7 @@ def _rsa_keys(observations: Sequence[Observation]) -> Iterator[tuple[Observation
         attrs = o.attributes
         if o.kind is AssetKind.CERTIFICATE:
             key = attrs.get("public_key") or {}
-            rsa, size, subject = key.get("algorithm") == "RSA", key.get("size"), _certificate_name(o)
+            rsa, size, subject = key.get("algorithm") == "RSA", key.get("size"), certificate_name(o)
         elif o.kind is AssetKind.DKIM_KEY:
             rsa, size = attrs.get("algorithm") == "RSA", attrs.get("size")
             subject = f"DKIM {attrs.get('selector', '?')}._domainkey.{attrs.get('domain', '?')}"
@@ -117,7 +117,7 @@ def _cert_weak_hash(observations):
             continue  # a root is trusted for itself: its own signature proves nothing
         name = (attrs.get("signature_algorithm") or {}).get("name") or ""
         if re.search("sha1|md5", name, re.IGNORECASE):
-            yield _place(_certificate_name(o), f"signature {name}", o)
+            yield _place(certificate_name(o), f"signature {name}", o)
 
 
 def _tls_no_pfs(observations):

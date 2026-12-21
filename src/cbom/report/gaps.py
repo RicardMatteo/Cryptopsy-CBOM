@@ -1,0 +1,128 @@
+"""What could not be checked, in plain words. An unknown reason is still a gap, with its original text."""
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from cbom.core.model import AssetKind, Observation
+from cbom.core.store import RunState, RunStatus
+
+WHOLE_TARGET = "Cible entière"
+UNEXPLAINED = "Ce contrôle n'a pas abouti."
+
+
+@dataclass(frozen=True)
+class Gap:
+    target: str
+    control: str
+    explanation: str
+    detail: str
+    partial: bool  # True: the rest of the observation is in the inventory
+
+
+_CONTROLS = {
+    AssetKind.SERVICE: "Service TLS", AssetKind.PROTOCOL: "Version de TLS", AssetKind.TLS_GROUP: "Échange de clés",
+    AssetKind.CERTIFICATE: "Certificat", AssetKind.DKIM_KEY: "DKIM", AssetKind.DNSSEC_ZONE: "DNSSEC",
+    AssetKind.DNSSEC_KEY: "DNSSEC", AssetKind.DANE: "DANE", AssetKind.MAIL_POLICY: "Politique de messagerie",
+    AssetKind.COLLECTOR_ERROR: "Contrôle interrompu",
+}
+_POLICIES = {"spf": "SPF", "dmarc": "DMARC", "mta-sts": "MTA-STS", "tls-rpt": "TLS-RPT"}
+_COLLECTORS = {"dns.dane": "DANE", "dns.dnssec": "DNSSEC", "dns.dkim": "DKIM", "dns.mailpolicy": "SPF et DMARC",
+               "mail.mtasts": "MTA-STS et TLS-RPT"}
+
+# Beginning of a reason -> explanation. The first match wins.
+_REASONS = (
+    ("DNS resolution failed", "Le nom de la cible n'a pas pu être traduit en adresse."),
+    ("scan command error", "Le test a échoué avant de donner un résultat."),
+    ("certificate could not be read", "Le certificat n'a pas pu être lu."),
+    ("unreadable ", "Un certificat présenté par le service n'a pas pu être lu."),
+    ("unsupported public key type", "Un certificat contient un type de clé que l'outil ne sait pas lire."),
+    ("other certificates of ", "Le service refuse TLS 1.2, nécessaire pour demander ses éventuels autres certificats."),
+    ("DNS error:", "La requête DNS n'a pas abouti."),
+    ("multiple ", "Plusieurs enregistrements sont publiés là où un seul est permis : aucun ne peut être retenu."),
+    ("not a zone apex", "Ce nom n'est pas la racine d'une zone DNS : DNSSEC se vérifie sur la zone qui le contient."),
+    ("no DKIM key at known selectors", "Aucune clé trouvée sous les noms de sélecteurs courants, ce qui ne prouve pas "
+                                       "que DKIM est absent."),
+    ("wildcard DKIM record", "Le domaine répond la même chose pour tout sélecteur : les clés réelles ne peuvent pas "
+                             "être distinguées."),
+    ("wildcard check failed", "Le test des réponses génériques du domaine a échoué : les clés DKIM trouvées restent à "
+                              "confirmer."),
+    ("DNS errors on", "Certains sélecteurs DKIM n'ont pas pu être interrogés."),
+    ("MX lookup failed", "Les serveurs de messagerie n'ont pas pu être lus : des sélecteurs DKIM ont pu être oubliés."),
+    ("unparseable DKIM public key", "La clé DKIM publiée n'a pas pu être lue."),
+    ("DNSSEC state of the zone", "L'état DNSSEC de la zone qui contient l'enregistrement n'a pas pu être lu."),
+    ("the records are in an unapproved zone", "Les enregistrements se trouvent dans une zone hors du périmètre "
+                                              "autorisé, dont l'état DNSSEC n'a pas été lu."),
+    ("tls mta-sts.", "L'hôte qui publie la politique MTA-STS ne fait pas partie des cibles autorisées."),
+    ("policy fetch failed", "La politique MTA-STS n'a pas pu être téléchargée."),
+    ("invalid policy", "La politique MTA-STS a été téléchargée, mais son contenu n'est pas valide."),
+    ("policy may be truncated", "La politique MTA-STS reçue est peut-être incomplète."),
+)
+
+# Inside "connectivity error: ...": the reason of the collector, or the exception name stored by older versions.
+_CONNECTIVITY = (
+    (r"the server only supports SSL 2\.0|.*Server only supports SSL 2\.0",
+     "Le serveur n'accepte que SSL 2.0, et l'outil ne peut pas en inventorier le détail."),
+    (r"STARTTLS negotiation failed|\S*ServerRejectedOpportunisticTlsNegotiation: .*Unexpected error while performing",
+     "Le passage en connexion chiffrée (STARTTLS) a échoué."),
+    (r"STARTTLS rejected|\S*ServerRejectedOpportunisticTlsNegotiation",
+     "Le serveur a refusé le passage en connexion chiffrée (STARTTLS)."),
+    (r"no TLS version or cipher suite|\S*ServerTlsConfigurationNotSupported",
+     "Le serveur a été joint, mais aucune version de TLS ni suite proposée par l'outil n'a été acceptée."),
+    (r"connection timed out|\S*ConnectionToServerTimedOut", "Le serveur n'a pas répondu dans le délai prévu."),
+    (r"connection refused or reset|\S*ServerRejectedConnection", "Le serveur a refusé ou coupé la connexion."),
+    (r"TLS handshake timed out|\S*TlsHandshakeTimedOut", "La négociation TLS n'a pas abouti dans le délai prévu."),
+    (r"TLS handshake rejected|\S*ServerRejectedTlsHandshake", "Le serveur a refusé la négociation TLS."),
+    (r"connection failed|\S*ConnectionToServerFailed", "La connexion au serveur a échoué."),
+)
+_TRIED = re.compile(r"(?:^|; )(.+?) \(tried [^)]*\)", re.DOTALL)
+
+
+def _connectivity(text: str) -> str:
+    """One cause per group of addresses tried; older versions give a single cause, without address."""
+    causes = {next((fr for pattern, fr in _CONNECTIVITY if re.match(pattern, cause, re.DOTALL)),
+                   "Aucune connexion TLS n'a pu être établie avec le service.")
+              for cause in _TRIED.findall(text) or [text]}
+    return causes.pop() if len(causes) == 1 else "Le service n'a répondu correctement à aucune des adresses essayées."
+
+
+def explain(reason: str) -> str:
+    prefix, sep, rest = reason.partition("connectivity error: ")
+    if sep and not prefix:
+        return _connectivity(rest)
+    if re.match(r"\S+ failed: ", reason):  # runner: "<collector> failed: <exception>"
+        return "Une erreur de l'outil a interrompu ce contrôle."
+    return next((text for start, text in _REASONS if reason.startswith(start)), UNEXPLAINED)
+
+
+def _control(o: Observation) -> str:
+    if o.kind is AssetKind.PROTOCOL:
+        match = re.fullmatch(r"(SSL|TLS)v(\d)(?:\.(\d))?", o.attributes.get("version") or o.key.rpartition(":")[2])
+        return f"{match[1]} {match[2]}.{match[3] or 0}" if match else _CONTROLS[o.kind]
+    if o.kind is AssetKind.MAIL_POLICY:
+        return _POLICIES.get(o.attributes.get("policy") or o.key.partition(":")[0], _CONTROLS[o.kind])
+    if o.kind is AssetKind.COLLECTOR_ERROR:
+        if o.source.startswith("tls."):
+            return _CONTROLS[AssetKind.SERVICE]
+        return _COLLECTORS.get(o.source, _CONTROLS[o.kind])
+    return _CONTROLS[o.kind]
+
+
+def _of(o: Observation) -> list[Gap]:
+    if o.determined:  # "<property>: <reason>"
+        return [Gap(o.target, _control(o), explain(gap.partition(": ")[2]), gap, True) for gap in o.partial_gaps]
+    reason, detail = str(o.attributes.get("reason") or ""), o.attributes.get("detail")
+    return [Gap(o.target, _control(o), explain(reason), f"{reason} [{detail}]" if detail else reason, False)]
+
+
+def collect(observations: Sequence[Observation], state: RunState) -> tuple[Gap, ...]:
+    gaps = [gap for o in observations for gap in _of(o)]
+    seen = {o.target for o in observations}
+    for target in state.missing:
+        if state.status is RunStatus.UNKNOWN:
+            explanation = "Aucun résultat n'est enregistré pour cette cible."
+        elif target in seen:
+            explanation = "Le scan s'est arrêté pendant le contrôle de cette cible."
+        else:
+            explanation = "Le scan s'est arrêté avant cette cible."
+        gaps.append(Gap(target, WHOLE_TARGET, explanation, "", False))
+    return tuple(sorted(gaps, key=lambda g: (g.target, g.control, g.detail, g.partial)))
