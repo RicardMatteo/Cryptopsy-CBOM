@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from cbom.core.model import AssetKind, undetermined
@@ -124,3 +126,40 @@ def test_missing_targets():
 def test_determined_without_gap_and_explain_empty():
     assert collect([make_observation()], DONE) == ()
     assert explain("") == UNEXPLAINED
+
+
+# Databases written before partial gaps were recorded: the failure is only in the values.
+OLDER = [
+    (make_observation(kind=AssetKind.DNSSEC_ZONE, key="dnssec:example.com", target=DNS,
+                      attributes={"domain": "example.com", "present": True, "ds_records": None}),
+     "DNSSEC", "requête DNS"),
+    (make_observation(kind=AssetKind.DANE, key="dane:_443._tcp.a.example.com", target=A,
+                      attributes={"present": True, "records": [{"usage": 3}], "dnssec": None}), "DANE", "état DNSSEC"),
+    (make_observation(kind=AssetKind.DANE, key="dane:_443._tcp.a.example.com", target=A,
+                      attributes={"present": True, "records": [{"usage": 3}], "dnssec": "undetermined"}),
+     "DANE", "état DNSSEC"),
+    (make_observation(kind=AssetKind.MAIL_POLICY, key="mta-sts:example.com", target=DNS,
+                      attributes={"policy": "mta-sts", "present": True, "sts_policy": None,
+                                  "sts_policy_reason": "policy fetch failed: timeout"}), "MTA-STS", "téléchargée"),
+    (make_observation(kind=AssetKind.MAIL_POLICY, key="mta-sts:example.com", target=DNS,
+                      attributes={"policy": "mta-sts", "present": True, "sts_policy": None}), "MTA-STS", "pas pu être lue"),
+]
+
+
+@pytest.mark.parametrize("row, control, words", OLDER)
+def test_older_rows_give_their_partial_gap(row, control, words):
+    (found,) = collect([row], DONE)
+    assert (found.control, found.partial) == (control, True)
+    assert words in found.explanation
+
+
+@pytest.mark.parametrize("row, control, words", OLDER)
+def test_a_recorded_gap_is_not_counted_twice(row, control, words):
+    recorded = replace(row, attributes={**row.attributes, "gaps": [p.detail for p in collect([row], DONE)]})
+    assert len(collect([recorded], DONE)) == 1
+
+
+@pytest.mark.parametrize("row, control, words", OLDER)
+def test_older_rows_without_failure_give_no_gap(row, control, words):
+    absent = replace(row, attributes={**row.attributes, "present": False})
+    assert collect([absent], DONE) == ()

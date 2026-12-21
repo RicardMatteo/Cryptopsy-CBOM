@@ -3,6 +3,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from cbom.core.model import AssetKind, Observation
+from cbom.report.values import partial_gaps, policy, proves
 
 
 @dataclass(frozen=True)
@@ -40,12 +41,12 @@ def _expected(target: str) -> tuple[str, ...]:
 
 def _part(o: Observation) -> str:
     if o.kind is AssetKind.MAIL_POLICY:
-        return o.attributes.get("policy") or o.key.partition(":")[0]
+        return policy(o)
     return o.kind
 
 
 def _concerned(o: Observation) -> tuple[str, ...]:
-    """Controls that an undetermined or partial observation leaves in doubt; all of them when unknown."""
+    """Controls that an undetermined, partial or unproving observation leaves in doubt; all of them when unknown."""
     if o.kind is AssetKind.SERVICE:
         return _TLS
     if o.kind is AssetKind.COLLECTOR_ERROR:
@@ -58,7 +59,8 @@ def _concerned(o: Observation) -> tuple[str, ...]:
 def measure(observations: Sequence[Observation], targets: Iterable[str],
             missing: Iterable[str]) -> tuple[Coverage, ...]:
     """One count per (target, control) pair expected from the scheme of the target."""
-    doubtful = {(o.target, c) for o in observations if not o.determined or o.partial_gaps for c in _concerned(o)}
+    doubtful = {(o.target, c) for o in observations
+                if not o.determined or partial_gaps(o) or not proves(o) for c in _concerned(o)}
     doubtful |= {(t, c) for t in missing for c in _expected(t)}
     proved = {(o.target, _part(o)) for o in observations if o.determined}
     counts = {c: [0, 0] for c in _CONTROLS}

@@ -22,14 +22,19 @@ def policy(name, target=DNS, **attributes):
                             attributes={"policy": name, "present": True, **attributes})
 
 
+CERT = dict(not_after="2027-01-01T00:00:00+00:00", public_key={"algorithm": "EC", "size": 256},
+            signature_algorithm={"name": "ecdsa-with-SHA256"})
+POLICY = {"dmarc": {"dmarc_policy": "reject"}, "mta-sts": {"sts_policy": {"mode": "enforce"}}}
+
+
 def service(target=A):
-    return [obs(AssetKind.PROTOCOL, target, version="TLSv1.3"), obs(AssetKind.CERTIFICATE, target),
+    return [obs(AssetKind.PROTOCOL, target, version="TLSv1.3"), obs(AssetKind.CERTIFICATE, target, **CERT),
             obs(AssetKind.TLS_GROUP, target, pqc="none"), obs(AssetKind.DANE, target, present=False)]
 
 
 def domain():
-    return [obs(AssetKind.DNSSEC_ZONE, DNS, present=False), obs(AssetKind.DKIM_KEY, DNS),
-            *(policy(p) for p in ("spf", "dmarc", "mta-sts", "tls-rpt"))]
+    return [obs(AssetKind.DNSSEC_ZONE, DNS, present=False), obs(AssetKind.DKIM_KEY, DNS, algorithm="RSA", revoked=False),
+            *(policy(p, **POLICY.get(p, {})) for p in ("spf", "dmarc", "mta-sts", "tls-rpt"))]
 
 
 def gap(kind, key, target=A, source="test"):
@@ -89,7 +94,7 @@ def test_a_pair_counts_once():
 def test_partial_gap_is_unverified():
     partial = obs(AssetKind.DNSSEC_ZONE, DNS, present=True, gaps=["dnssec:ds_status: DNS error: x"])
     assert unverified([*domain(), partial]) == {"DNSSEC"}
-    assert unverified([*domain(), policy("mta-sts", gaps=["mtasts:mode: x"])]) == {"MTA-STS"}
+    assert unverified([*domain(), policy("mta-sts", sts_policy={}, gaps=["mtasts:mode: x"])]) == {"MTA-STS"}
 
 
 def test_missing_target_is_unverified_whatever_was_stored():
@@ -108,3 +113,28 @@ def test_no_observation_is_not_a_verification():
         Coverage(c, 1, 1) for c in ON_SERVICES)
     assert coverage(service(), RunState(RunStatus.COMPLETE, 2), declared) == tuple(
         Coverage(c, 1, 1) for c in ON_SERVICES)
+
+
+@pytest.mark.parametrize("older, control", [
+    (obs(AssetKind.DNSSEC_ZONE, DNS, present=True, ds_records=None), "DNSSEC"),
+    (obs(AssetKind.DANE, A, present=True, records=[{"usage": 3}], dnssec=None), "DANE"),
+    (obs(AssetKind.DANE, A, present=True, records=[{"usage": 3}], dnssec="undetermined"), "DANE"),
+    (policy("mta-sts", sts_policy=None), "MTA-STS"),
+])
+def test_older_rows_failure_in_values_is_unverified(older, control):
+    assert unverified([*service(), *domain(), older]) == {control}
+
+
+@pytest.mark.parametrize("poor, control", [
+    (obs(AssetKind.CERTIFICATE, A), "Certificats"),
+    (obs(AssetKind.PROTOCOL, A), "Versions de TLS"),
+    (obs(AssetKind.TLS_GROUP, A, group="X25519"), "Échange de clés"),
+    (obs(AssetKind.DANE, A), "DANE"),
+    (obs(AssetKind.DNSSEC_ZONE, DNS), "DNSSEC"),
+    (obs(AssetKind.DKIM_KEY, DNS), "DKIM"),
+    (policy("dmarc"), "SPF et DMARC"),
+    (obs(AssetKind.MAIL_POLICY, DNS, policy="spf"), "SPF et DMARC"),
+    (obs(AssetKind.MAIL_POLICY, DNS, policy="tls-rpt"), "MTA-STS"),
+])
+def test_a_row_without_its_proof_is_unverified(poor, control):
+    assert unverified([*service(), *domain(), poor]) == {control}

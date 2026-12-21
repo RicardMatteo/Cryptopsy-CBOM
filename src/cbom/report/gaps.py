@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from cbom.core.model import AssetKind, Observation
 from cbom.core.store import RunState, RunStatus
+from cbom.report.values import partial_gaps
 
 WHOLE_TARGET = "Cible entière"
 UNEXPLAINED = "Ce contrôle n'a pas abouti."
@@ -53,6 +54,7 @@ _REASONS = (
     ("the records are in an unapproved zone", "Les enregistrements se trouvent dans une zone hors du périmètre "
                                               "autorisé, dont l'état DNSSEC n'a pas été lu."),
     ("tls mta-sts.", "L'hôte qui publie la politique MTA-STS ne fait pas partie des cibles autorisées."),
+    ("policy could not be read", "La politique MTA-STS n'a pas pu être lue."),
     ("policy fetch failed", "La politique MTA-STS n'a pas pu être téléchargée."),
     ("invalid policy", "La politique MTA-STS a été téléchargée, mais son contenu n'est pas valide."),
     ("policy may be truncated", "La politique MTA-STS reçue est peut-être incomplète."),
@@ -109,7 +111,7 @@ def _control(o: Observation) -> str:
 
 def _of(o: Observation) -> list[Gap]:
     if o.determined:  # "<property>: <reason>"
-        return [Gap(o.target, _control(o), explain(gap.partition(": ")[2]), gap, True) for gap in o.partial_gaps]
+        return [Gap(o.target, _control(o), explain(gap.partition(": ")[2]), gap, True) for gap in partial_gaps(o)]
     reason, detail = str(o.attributes.get("reason") or ""), o.attributes.get("detail")
     return [Gap(o.target, _control(o), explain(reason), f"{reason} [{detail}]" if detail else reason, False)]
 
