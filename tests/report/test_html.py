@@ -236,3 +236,36 @@ def test_a_value_not_recorded_is_hatched_like_an_unchecked_one():
     a = "tls://a.example.com:443"
     html = render(report(obs(AssetKind.PROTOCOL, f"protocol:{a}:TLSv1.3", a, version="TLSv1.3")))
     assert re.search(r'<span class="trou" aria-hidden="true"></span>non enregistré', html)
+
+
+def _media(css, query):
+    """The body of the first @media block whose query starts with `query`."""
+    start = css.index("{", css.index(f"@media {query}")) + 1
+    depth, end = 1, start
+    while depth:
+        depth += {"{": 1, "}": -1}.get(css[end], 0)
+        end += 1
+    return css[start:end - 1]
+
+
+def test_printed_links_show_their_address():
+    printed = _media(STYLESHEET.read_text(), "print")
+    assert re.search(r'a\[href\^="https:"\]::after\{content:" \(" attr\(href\) "\)"', printed)
+
+
+def test_dark_mode_keeps_the_meaning_of_the_blocks():
+    """Verified is a flat tint, hybrid the strongest ink, unverified hatched: in light and in dark alike, the dark
+    scheme only changes the values of the palette."""
+    css = STYLESHEET.read_text()
+    dark = _media(css, "screen and (prefers-color-scheme:dark)")
+    assert re.fullmatch(r":root\{(--[a-z0-9]+:[^;{}]+;?)+\}", re.sub(r"\s", "", dark))
+    assert {"--aplat", "--fort", "--hachure"} <= set(re.findall(r"(--[a-z0-9]+):", dark))
+    assert ".pq .oui{background:var(--fort)}" in css and ".pq .non{background:var(--aplat)}" in css
+    assert ".pq .inconnu{background:var(--hachure)}" in css and "var(--aplat)" in css.split(".carte i{")[1]
+
+
+def test_inventory_names_places_in_the_short_form():
+    a, mx = "tls://a.example.com:443", "smtp://mx.example.com:25"
+    html = render(report(*(obs(AssetKind.TLS_GROUP, "tls-group:X25519", t, group="X25519", pqc="none")
+                           for t in (a, mx, "tls://odd, name:1"))))
+    assert "<td data-c=\"Vu sur\">mx.example.com:25 (SMTP), a.example.com:443, tls://odd, name:1</td>" in html

@@ -153,7 +153,7 @@
 <tr>
 {% for cell in row %}
 {% if loop.first %}<th scope="row">{% else %}<td data-c="{{ t.columns[loop.index0] }}">{% endif %}
-{% if cell is string %}{% if cell in unchecked %}<span class="trou" aria-hidden="true"></span>{% endif %}{{ cell }}{% else %}<ul class="lignes">{% for line in cell %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+{% if cell is string and t.columns[loop.index0] == "Vu sur" %}{{ seen(cell) }}{% elif cell is string %}{% if cell in unchecked %}<span class="trou" aria-hidden="true"></span>{% endif %}{{ cell }}{% else %}<ul class="lignes">{% for line in cell %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
 {% if loop.first %}</th>{% else %}</td>{% endif %}
 {% endfor %}
 </tr>

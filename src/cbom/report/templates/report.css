@@ -1,15 +1,18 @@
 /* The client report. Only static rules: nothing observed is ever written here.
    What was verified is a flat tint; what was not is hatched, with the same pattern everywhere. */
 
-/* 1. Colours */
+/* 1. Colours. Three meanings, the same in light and dark: verified is the flat tint (--aplat), the
+   strongest ink (--fort) marks the best state, unverified is hatched (--hachure). */
 :root{color-scheme:light dark;
 --papier:#FFFFFF;--releve:#DCEBEF;--encre:#12323C;--encre2:#46606A;--trait:#A9C3CB;
 --eleve:#A3195B;--moyen:#7A5000;--info:#1B5E86;
+--aplat:#DCEBEF;--fort:#12323C;
 --hachure:repeating-linear-gradient(135deg,var(--encre) 0 1.5px,transparent 1.5px 8px);
 --marge:max(1.25rem,calc((100% - 72rem)/2));--col:8.5rem}
 @media screen and (prefers-color-scheme:dark){:root{
 --papier:#0F252D;--releve:#2A4F5C;--encre:#E4EEF0;--encre2:#A9BFC6;--trait:#3F636F;
 --eleve:#FF9DC6;--moyen:#EDBE62;--info:#8FCBEF;
+--aplat:#2A4F5C;--fort:#E4EEF0;
 --hachure:repeating-linear-gradient(135deg,#8FA9B1 0 1.5px,transparent 1.5px 8px)}}
 
 /* 2. Base */
@@ -51,9 +54,9 @@ h1{font-size:clamp(1.65rem,1.1rem + 2.1vw,2.6rem);line-height:1.18;letter-spacin
 .carte b{display:block}
 .carte .nom span{color:var(--encre2);font-size:.85rem}
 .carte i{display:block;margin-left:2px;width:calc((100% - 2px)*var(--ok)/var(--n));border-right:2px solid var(--encre);border-bottom:1px solid var(--papier);
-background:linear-gradient(to right,var(--papier) 1px,transparent 1px) 0 0/calc(100%/var(--ok)) 100%,var(--releve)}
+background:linear-gradient(to right,var(--papier) 1px,transparent 1px) 0 0/calc(100%/var(--ok)) 100%,var(--aplat)}
 .carte i.plein{border-right:0}
-.carte i.dense{background:var(--releve)}
+.carte i.dense{background:var(--aplat)}
 .legende{margin:.8rem 1.25rem 0 0;font-size:.875rem;color:var(--encre2);max-width:62ch}
 .sommaire{padding:2.25rem var(--marge) 0}
 .sommaire ul{display:flex;flex-wrap:wrap;gap:.5rem 1.75rem}
@@ -84,7 +87,7 @@ background:linear-gradient(to right,var(--papier) 1px,transparent 1px) 0 0/calc(
 /* 7. Post-quantum: ready, not ready, not known */
 .pq{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.75rem;margin-top:1.5rem}
 .pq .aplat{height:2.5rem;border:1px solid var(--encre);margin-bottom:.8rem}
-.pq .oui{background:var(--encre)}.pq .non{background:var(--releve)}.pq .inconnu{background:var(--hachure)}
+.pq .oui{background:var(--fort)}.pq .non{background:var(--aplat)}.pq .inconnu{background:var(--hachure)}
 .pq h3{font-size:1.1rem;line-height:1.35;margin-bottom:.4rem}
 .pq .lieux{columns:auto;margin-top:.5rem}
 .pq p{font-size:.9rem;color:var(--encre2)}
@@ -152,6 +155,7 @@ td:empty{display:none}
 body{font-size:9pt;line-height:1.45}
 .sommaire,.saut{display:none}
 a{color:inherit}
+a[href^="https:"]::after{content:" (" attr(href) ")";overflow-wrap:anywhere;color:var(--encre2)}
 .entete{padding:0 0 7mm}h1{font-size:20pt}
 .synthese{column-gap:8mm;break-inside:avoid}.synthese h2{font-size:12pt}
 .constats-court li{grid-template-columns:24mm 1fr;gap:2mm;padding:1.6mm 0}

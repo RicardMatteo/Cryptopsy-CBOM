@@ -53,6 +53,11 @@ def _short(target: str) -> str:
     return f"{name}:{port}" + ("" if kind == "tls" else f" ({kind.upper()})")
 
 
+def _seen(places: str) -> str:
+    """An inventory "Vu sur" cell, in the short form; a piece that is not a target stays as it is."""
+    return ", ".join(_short(target) for target in places.split(", "))
+
+
 def _services(targets: Sequence[str]) -> list[tuple[str, list[str]]]:
     """(label, names) per protocol and port, so that sixty services read as one list. An unparsable target is
     kept whole, in a last group."""
@@ -118,7 +123,7 @@ def _causes(gaps: Sequence[Gap]) -> list[tuple[str, str, bool, list[str], list[t
 
 _ENV = Environment(loader=PackageLoader("cbom.report", "templates"), autoescape=True, undefined=StrictUndefined,
                    finalize=_finalize, trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
-_ENV.globals.update(count=_count, objects=_objects, causes=_causes, short=_short, services=_services,
+_ENV.globals.update(count=_count, objects=_objects, causes=_causes, short=_short, seen=_seen, services=_services,
                     unchecked=(UNCHECKED, NOT_RECORDED), target=TARGET, dense=120)
 
 
