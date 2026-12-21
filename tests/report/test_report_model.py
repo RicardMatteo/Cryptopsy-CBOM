@@ -228,3 +228,12 @@ def test_order_independent_of_input():
     hash(expected)                                            # tuples and frozen values all the way down
     for seed in range(10):
         assert report(*random.Random(seed).sample(observations, len(observations))) == expected
+
+
+def test_several_records_are_separate_lines_of_one_cell():
+    """A line break inside a record stays in its record: the reader can tell the two apart."""
+    spf = obs(AssetKind.MAIL_POLICY, "spf:example.com", DNS, policy="spf", domain="example.com", present=True,
+              records=["v=spf1 -all", "v=spf1\n+all"])
+    result = report(spf, zone(ds=["2 13 2 ab", "1 13 2 cd"]))
+    assert table(result, "spf").rows == (("example.com", PRESENT, ("v=spf1\n+all", "v=spf1 -all")),)
+    assert table(result, "dnssec").rows[0][2] == ("1 13 2 cd", "2 13 2 ab")

@@ -1,4 +1,4 @@
-"""Command line: discover candidate targets, scan the approved ones, export the CBOM."""
+"""Command line: discover candidate targets, scan the approved ones, export the CBOM, write the client report."""
 import argparse
 import signal
 import sqlite3
@@ -26,6 +26,9 @@ from cbom.net.crtsh import fetch_ct_names
 from cbom.net.dns import DnsPythonResolver
 from cbom.net.mtasts import fetch_mta_sts_policy
 from cbom.output import OutputError, output_error, path_error, remove_output, write_output
+from cbom.report.html import render
+from cbom.report.model import build_report
+from cbom.report.rules import Level
 
 EXIT_USAGE = 1
 EXIT_INPUT = 2
@@ -55,6 +58,15 @@ def _write_cbom(observations: Sequence[Observation], run: RunInfo, state: RunSta
     gaps = _gaps_text(sum(not o.determined for o in observations), sum(bool(o.partial_gaps) for o in observations))
     missing = f", {len(state.missing)} targets not completed" if state.missing else ""
     return f"{len(observations)} observations ({gaps}){missing} -> {output}"
+
+
+def _write_report(observations: Sequence[Observation], run: RunInfo, state: RunState, output: Path) -> str:
+    report = build_report(observations, run, state)
+    write_output(output, render(report))
+    counts = dict(report.counts)
+    unverified = sum(c.unverified for c in report.coverage)
+    return (f"{len(report.findings)} findings ({counts[Level.HIGH]} high, {counts[Level.MEDIUM]} medium, "
+            f"{counts[Level.INFO]} info), {unverified} not verified -> {output}")
 
 
 def _gaps_text(undetermined: int, partial: int) -> str:
@@ -164,6 +176,16 @@ def _print_progress(index: int, total: int, target, undetermined: int, partial: 
 
 
 def _export(args: argparse.Namespace) -> int:
+    return _from_stored_run(args, _write_cbom)
+
+
+def _report(args: argparse.Namespace) -> int:
+    return _from_stored_run(args, _write_report)
+
+
+def _from_stored_run(args: argparse.Namespace,
+                     write: Callable[[Sequence[Observation], RunInfo, RunState, Path], str]) -> int:
+    """Load one stored run, read-only, and write what `write` makes of it; never scans."""
     if (message := output_error(args.output, args.db)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
@@ -189,8 +211,7 @@ def _export(args: argparse.Namespace) -> int:
         print(f"warning: run {run.run_id} is incomplete: {_targets_done(state)}", file=sys.stderr)
     elif state.status is RunStatus.UNKNOWN:
         print(f"warning: run {run.run_id} has no completion record: targets may be missing", file=sys.stderr)
-    summary = _write_cbom(observations, run, state, args.output)
-    print(summary)
+    print(write(observations, run, state, args.output))
     return 0
 
 
@@ -233,6 +254,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--run", metavar="RUN_ID")
     p.set_defaults(func=_export)
+
+    p = sub.add_parser("report", help="write the client report (one HTML file) from stored observations")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--run", metavar="RUN_ID")
+    p.set_defaults(func=_report)
     return parser
 
 

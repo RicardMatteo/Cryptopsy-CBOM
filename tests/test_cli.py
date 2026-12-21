@@ -309,24 +309,24 @@ def test_missing_database_directory_is_one_error_line(tmp_path, no_scan, capsys)
     assert one_error_line(capsys) == f"error: database directory {db.parent} does not exist or is not a directory"
 
 
-@pytest.mark.parametrize("command", ["scan", "export"])
+@pytest.mark.parametrize("command", ["scan", "export", "report"])
 def test_corrupt_database_is_one_error_line_and_is_left_untouched(tmp_path, no_scan, capsys, command):
     db, targets, out = tmp_path / "m.sqlite", tmp_path / "targets.txt", tmp_path / "c.json"
     db.write_bytes(b"not a database, " * 100)
     targets.write_text("scope localhost\ntls localhost:1\n")
-    args = ["scan", str(targets)] if command == "scan" else ["export"]
+    args = ["scan", str(targets)] if command == "scan" else [command]
     assert main([*args, "--db", str(db), "--output", str(out)]) == 1
     assert one_error_line(capsys) == f"error: database {db}: file is not a database"
     assert db.read_bytes() == b"not a database, " * 100 and not out.exists()
 
 
-@pytest.mark.parametrize("command", ["discover", "scan", "export"])
+@pytest.mark.parametrize("command", ["discover", "scan", "export", "report"])
 def test_output_that_is_a_directory_is_refused_before_any_work(tmp_path, no_scan, capsys, command):
     db, targets, out = tmp_path / "m.sqlite", tmp_path / "targets.txt", tmp_path / "out"
     out.mkdir()
     targets.write_text("scope localhost\ntls localhost:1\n")
     args = {"discover": ["discover", "example.com", "--force"],
-            "scan": ["scan", str(targets), "--db", str(db)], "export": ["export", "--db", str(db)]}[command]
+            "scan": ["scan", str(targets), "--db", str(db)], "export": ["export", "--db", str(db)], "report": ["report", "--db", str(db)]}[command]
     assert main([*args, "--output", str(out)]) == 2
     assert one_error_line(capsys) == f"error: output {out} is a directory"
     assert not db.exists()
@@ -408,7 +408,7 @@ def test_output_never_overwrites_an_input(tmp_path, monkeypatch, no_scan, capsys
 
 
 @pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
-@pytest.mark.parametrize("command", ["scan", "export"])
+@pytest.mark.parametrize("command", ["scan", "export", "report"])
 @pytest.mark.parametrize("db", ["m.sqlite", "link"])
 def test_output_is_never_a_working_file_of_the_database(tmp_path, monkeypatch, no_scan, capsys, command, suffix, db):
     monkeypatch.chdir(tmp_path)
@@ -417,7 +417,7 @@ def test_output_is_never_a_working_file_of_the_database(tmp_path, monkeypatch, n
     (tmp_path / "link").symlink_to("m.sqlite")
     output = tmp_path / f"m.sqlite{suffix}"  # SQLite puts it beside the real file
     output.write_bytes(b"")
-    args = ["scan", "targets.txt"] if command == "scan" else ["export"]
+    args = ["scan", "targets.txt"] if command == "scan" else [command]
     assert main([*args, "--db", db, "--output", str(output)]) == 2
     assert one_error_line(capsys) == f"error: output {output} is reserved for the database"
     assert output.exists()
@@ -557,3 +557,45 @@ def test_missing_database_exit_codes_are_those_of_the_readme(tmp_path, monkeypat
     assert [run("export", db=db) for db in (new, nowhere)] == [1, 1] and not new.exists()
     assert run("scan", str(tmp_path / "t"), "--interval", "0", db=nowhere) == 2
     assert run("scan", str(tmp_path / "t"), "--interval", "0", db=new) == 0 and new.is_file()
+
+
+def test_report_of_an_old_database_warns_and_is_byte_identical(tmp_path, capsys):
+    db, out, again = tmp_path / "old.sqlite", tmp_path / "r.html", tmp_path / "again.html"
+    make_old_database(db)
+    before = db.read_bytes()
+    assert main(["report", "--db", str(db), "--output", str(out)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == f"warning: run {OLD_RUN} has no completion record: targets may be missing\n"
+    # three TLS controls and DANE of the one unreachable service
+    assert captured.out == f"0 findings (0 high, 0 medium, 0 info), 4 not verified -> {out}\n"
+    assert out.read_text().startswith("<!DOCTYPE html>")
+    assert main(["report", "--db", str(db), "--output", str(again), "--run", OLD_RUN]) == 0
+    assert again.read_bytes() == out.read_bytes() and db.read_bytes() == before
+
+
+def test_report_counts_findings_by_level(tmp_path, interrupted, capsys):
+    interrupted()
+    capsys.readouterr()
+    out = tmp_path / "r.html"
+    assert main(["report", "--db", str(tmp_path / "m.sqlite"), "--output", str(out)]) == 0
+    captured = capsys.readouterr()
+    (warning,) = captured.err.splitlines()
+    assert warning.endswith(" is incomplete: 1/3 targets completed")
+    # TLS 1.2 without TLS 1.3 on the finished target; 3 targets x 4 controls, of which TLS versions on :1 is verified
+    assert captured.out == f"1 findings (0 high, 0 medium, 1 info), 11 not verified -> {out}\n"
+
+
+@pytest.mark.parametrize("command", ["export", "report"])
+def test_report_fails_like_export(tmp_path, leaf, capsys, command):
+    db, out = tmp_path / "m.sqlite", tmp_path / "out"
+    assert main([command, "--db", str(db), "--output", str(out)]) == 1
+    assert f"no such database: {db}" in capsys.readouterr().err
+    ObservationStore(db).close()
+    assert main([command, "--db", str(db), "--output", str(out)]) == 1
+    assert "no scan run" in capsys.readouterr().err
+    make_old_database(tmp_path / "old.sqlite")
+    assert main([command, "--db", str(tmp_path / "old.sqlite"), "--output", str(out), "--run", "nope"]) == 1
+    assert "unknown run" in capsys.readouterr().err
+    assert main([command, "--db", str(db), "--output", str(db)]) == 2
+    assert capsys.readouterr().err.endswith(" is also an input of the command\n")
+    assert not out.exists()

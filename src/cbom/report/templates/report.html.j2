@@ -1,0 +1,201 @@
+{% set r = report %}
+{% set total = r.coverage | sum(attribute="verified") + r.coverage | sum(attribute="unverified") %}
+{% set unverified = r.coverage | sum(attribute="unverified") %}
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cryptographie exposée{% if r.scope %} : {{ r.scope | join(", ") }}{% endif %}</title>
+<style>
+{% include "report.css" %}
+</style>
+</head>
+<body>
+<a class="saut" href="#synthese">Aller à la synthèse</a>
+<header>
+<h1>La cryptographie exposée sur internet{% if r.scope %} par {{ r.scope | join(", ") }}{% endif %}</h1>
+<p>Scan du {{ r.started_at }}, sur {{ count(r.target_count, "cible", "cibles") }}.</p>
+<p class="etat{% if r.status.value != "complete" %} interrompu{% endif %}">{{ r.status_text }}{% if r.gaps %} <a href="#non-verifie">Voir « Non vérifié »</a>{% endif %}</p>
+</header>
+<main>
+<section id="synthese" aria-label="Synthèse">
+<div>
+{% if r.findings %}
+<h2>{{ count(r.findings | length, "constat", "constats") }}, dans l'ordre où les traiter</h2>
+<ol>
+{% for f in r.findings %}
+<li><span class="niveau niveau-{{ f.rule.level.name | lower }}">{{ f.rule.level }}</span> <a href="#constat-{{ f.rule.id }}">{{ f.rule.title }}</a> <span class="nb">{{ count(f.places | length, "endroit", "endroits") }}</span></li>
+{% endfor %}
+</ol>
+{% else %}
+<h2>Aucun constat</h2>
+<p>Rien de ce qui a été observé ne déclenche une règle.{% if unverified %} Cela ne signifie pas que tout va bien : une partie des contrôles n'a pas pu être vérifiée.{% endif %}</p>
+{% endif %}
+<ul class="niveaux">
+{% for level, number in r.counts %}
+<li>{{ level }} : {{ number }}</li>
+{% endfor %}
+</ul>
+</div>
+<div>
+{% if unverified == 1 %}
+<h2>1 contrôle sur {{ total }} n'a pas pu être vérifié</h2>
+{% elif unverified %}
+<h2>{{ unverified }} contrôles sur {{ total }} n'ont pas pu être vérifiés</h2>
+{% elif total %}
+<h2>{{ "Le contrôle prévu a été vérifié" if total == 1 else "Les " ~ total ~ " contrôles prévus ont été vérifiés" }}</h2>
+{% else %}
+<h2>Aucun contrôle n'était prévu</h2>
+{% endif %}
+{% if r.coverage %}
+<ul class="carte">
+{% for c in r.coverage %}
+<li><b>{{ c.control }}</b> <span>{% if c.unverified %}{{ c.unverified }} {{ "non vérifié" if c.unverified == 1 else "non vérifiés" }} sur {{ c.verified + c.unverified }}{% else %}tout est vérifié{% endif %}</span><i aria-hidden="true" style="--ok:{{ c.verified }};--n:{{ c.verified + c.unverified }}"></i></li>
+{% endfor %}
+</ul>
+<p class="legende">Ce que nous n'avons pas pu voir peut contenir des problèmes que ce rapport ne signale pas. <a href="#non-verifie">Voir le détail</a></p>
+{% endif %}
+</div>
+</section>
+<nav aria-label="Sommaire">
+<ul>
+<li><a href="#constats">Constats</a></li>
+<li><a href="#post-quantique">Préparation post-quantique</a></li>
+<li><a href="#inventaire">Inventaire</a></li>
+<li><a href="#non-verifie">Non vérifié</a></li>
+<li><a href="#methode">Méthode et limites</a></li>
+</ul>
+</nav>
+<section id="constats">
+<h2>Constats</h2>
+<p>Un constat repose toujours sur quelque chose que nous avons observé. Un contrôle qui n'a pas abouti n'en produit jamais.</p>
+{% if not r.findings %}
+<p>Aucun constat.</p>
+{% endif %}
+{% for f in r.findings %}
+<article class="constat niveau-{{ f.rule.level.name | lower }}" id="constat-{{ f.rule.id }}">
+<p class="niveau">{{ f.rule.level }}</p>
+<h3>{{ f.rule.title }}</h3>
+<dl>
+<dt>Pourquoi</dt>
+<dd>{{ f.rule.why }}</dd>
+<dt>Que faire</dt>
+<dd class="action"><strong>{{ f.rule.action }}</strong></dd>
+<dt>Où ({{ f.places | length }})</dt>
+<dd>
+{% for subject, detail, confirmed, targets in objects(f.places) %}
+<div class="objet">
+<p>{{ subject }} : {{ detail }}{% if not confirmed %}. <span class="confirmer">À confirmer</span> : observé avec une confiance réduite, vérifiez avant d'agir{% endif %}</p>
+<ul class="lieux">
+{% for target in targets %}
+<li>{{ target }}</li>
+{% endfor %}
+</ul>
+</div>
+{% endfor %}
+</dd>
+<dt>Référence</dt>
+<dd>
+{% for s in f.rule.sources %}
+<a href="{{ s.url }}">{{ s.label }}</a>, {{ s.reference }}{{ "." if loop.last else ";" }}
+{% endfor %}
+</dd>
+</dl>
+</article>
+{% endfor %}
+</section>
+<section id="post-quantique">
+<h2>Préparation post-quantique</h2>
+{% set pqc_total = r.pqc.hybrid | length + r.pqc.none | length + r.pqc.unknown | length %}
+<p>Un échange de clés hybride associe une méthode actuelle et une méthode conçue pour résister à un ordinateur quantique.{% if pqc_total %} Voici où en {{ "est votre service" if pqc_total == 1 else "sont vos " ~ pqc_total ~ " services" }}.{% else %} Ce scan ne comprend aucun service TLS.{% endif %}</p>
+{% if pqc_total %}
+<div class="pq">
+{% for services, singular, plural, note in [
+    (r.pqc.hybrid, "accepte l'échange hybride", "acceptent l'échange hybride", ""),
+    (r.pqc.none, "ne l'accepte pas", "ne l'acceptent pas", ""),
+    (r.pqc.unknown, "n'a pas pu être vérifié", "n'ont pas pu être vérifiés", "À ne compter ni comme prêts, ni comme en retard.")] %}
+<div>
+<h3>{{ services | length }} {{ singular if services | length < 2 else plural }}</h3>
+{% if note and services %}
+<p>{{ note }}</p>
+{% endif %}
+{% if services %}
+<ul>
+{% for target in services %}
+<li>{{ target }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+{% endfor %}
+</div>
+{% endif %}
+</section>
+<section id="inventaire">
+<h2>Inventaire</h2>
+<p>Tout ce que nous avons observé, avec ou sans constat.</p>
+{% for t in r.inventory %}
+<section class="tableau" id="inventaire-{{ t.id }}">
+<h3 id="titre-{{ t.id }}">{{ t.title }}</h3>
+{% if t.rows %}
+<table aria-labelledby="titre-{{ t.id }}">
+<thead>
+<tr>{% for column in t.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr>
+</thead>
+<tbody>
+{% for row in t.rows %}
+<tr>
+{% for cell in row %}
+{% if loop.first %}<th scope="row">{% else %}<td>{% endif %}
+{% if cell is string %}{{ cell }}{% else %}<ul class="lignes">{% for line in cell %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+{% if loop.first %}</th>{% else %}</td>{% endif %}
+{% endfor %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ t.empty }}</p>
+{% endif %}
+</section>
+{% endfor %}
+</section>
+<section id="non-verifie">
+<h2>Non vérifié</h2>
+<p>Pour chaque ligne, nous ne savons pas. Ce n'est ni un problème, ni une absence de problème. Relancer le scan permet souvent de lever le doute.</p>
+{% if r.gaps %}
+<table>
+<caption>{{ count(r.gaps | length, "élément", "éléments") }}, par cause</caption>
+<thead>
+<tr><th scope="col">Ce qui manque</th><th scope="col">Où</th><th scope="col">Pourquoi</th><th scope="col">Message d'origine</th></tr>
+</thead>
+<tbody>
+{% for control, explanation, detail, partial, targets in causes(r.gaps) %}
+<tr>
+<th scope="row">{{ control }}{% if partial %} (le reste figure dans l'inventaire){% endif %}</th>
+<td><ul class="lignes">{% for target in targets %}<li>{{ target }}</li>{% endfor %}</ul></td>
+<td>{{ explanation }}</td>
+<td><code>{{ detail }}</code></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% elif not unverified %}
+<p>Aucun contrôle n'est resté sans réponse.</p>
+{% endif %}
+{% if unverified %}
+<p>Un contrôle qui n'a laissé aucun résultat compte aussi comme non vérifié dans la synthèse, même sans ligne ici.</p>
+{% endif %}
+</section>
+<section id="methode">
+<h2>Méthode et limites</h2>
+{% for title, paragraph in r.method %}
+<h3>{{ title }}</h3>
+<p>{{ paragraph }}</p>
+{% endfor %}
+<p>Run {{ r.run_id }}. Règles du {{ r.rules_version }}. Niveaux : Élevé, Moyen, Information ; aucune note globale.</p>
+</section>
+</main>
+</body>
+</html>

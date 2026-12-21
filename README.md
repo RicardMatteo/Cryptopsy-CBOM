@@ -8,7 +8,7 @@ Inventaire cryptographique « boîte noire » d'un périmètre (domaines, servic
 - Couche 1.1 : groupes d'échange post-quantiques (ML-KEM hybride ou pur), DNSSEC, clés DKIM, DANE (TLSA), MTA-STS et TLS-RPT.
 - Chaque information porte sa provenance. Ce qui n'a pas pu être déterminé est écrit explicitement « undetermined », jamais présenté comme une absence.
 
-Ce que l'outil ne fait pas : pas de score de risque, pas de rapport, pas d'analyse de conformité. SSH, JavaScript et applications mobiles ne sont pas couverts (reportés).
+Ce que l'outil ne fait pas : pas de score de risque, pas d'analyse de conformité. Le rapport client (`cbom report`) signale des constats sourcés, sans note globale. SSH, JavaScript et applications mobiles ne sont pas couverts (reportés).
 
 ## Avertissement légal
 
@@ -93,7 +93,30 @@ cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 
 L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Pendant un scan, l'export montre la base à un instant précis. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
-Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
+### 5. Rapport client
+
+```
+cbom report --db client.sqlite --output rapport.html              # dernier run
+cbom report --db client.sqlite --output rapport.html --run RUN_ID # run précis
+```
+
+Un seul fichier HTML en français, sans ressource externe ni script : il s'ouvre hors ligne et se transmet tel quel. Comme l'export, il ne fait aucun scan, ne modifie pas la base et donne le même fichier octet pour octet pour un même run (aucune date de génération, seulement celle du scan). Mêmes avertissements et mêmes codes retour que `export`. Sur stdout : `N findings (H high, M medium, I info), U not verified -> rapport.html`.
+
+Lire le rapport :
+
+- **Synthèse** : les constats dans l'ordre où les traiter (Élevé, Moyen, Information), et pour chaque type de contrôle le nombre de cibles où il n'a pas pu être vérifié. Une paire cible-contrôle compte comme non vérifiée dès qu'une observation de ce contrôle est indéterminée ou partielle, que la cible n'a pas été terminée, ou qu'aucun résultat n'est enregistré.
+- **Constats** : ce qui a été vu, où, pourquoi c'est un sujet, l'action conseillée et la source publiée (ANSSI, RFC, NIST). Une mention « À confirmer » signale un élément observé avec une confiance réduite.
+- **Préparation post-quantique** : chaque service TLS est dans une seule des trois listes (accepte l'échange hybride, ne l'accepte pas, non vérifié).
+- **Inventaire** : tout ce qui a été observé, avec ou sans constat.
+- **Non vérifié** : toujours présente. Un contrôle indéterminé ne produit jamais de constat : absence de constat ne veut pas dire absence de problème.
+
+Les textes lus sur le réseau sont affichés comme du texte, jamais interprétés, et les caractères invisibles y apparaissent sous la forme `\u202e`. Quand une cellule contient plusieurs enregistrements, chacun est sur sa ligne ; un saut de ligne à l'intérieur d'un enregistrement apparaît `\u000a`.
+
+PDF : ouvrir le fichier dans un navigateur, Imprimer, Enregistrer au format PDF.
+
+Les règles (condition, niveau, explication, action, source) sont dans `src/cbom/report/rules.py` et `src/cbom/report/findings.py`. Leur version figure en bas du rapport.
+
+Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export et report, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
 
 ## Lire le CBOM
 

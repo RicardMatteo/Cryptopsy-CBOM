@@ -11,6 +11,7 @@ dependencies = [
     "cryptography>=42",
     "dnspython>=2.6,<3",
     "cyclonedx-python-lib[json-validation]>=11,<12",
+    "jinja2>=3.1,<4",
 ]
 
 [project.optional-dependencies]
@@ -21,6 +22,9 @@ cbom = "cbom.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"cbom.report" = ["templates/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -33,7 +33,7 @@ class Table:
     id: str
     title: str
     columns: tuple[str, ...]
-    rows: tuple[tuple[str, ...], ...]
+    rows: tuple[tuple[Cell, ...], ...]
     empty: str  # what to say when there is no row
 
 
@@ -55,7 +55,8 @@ class Report:
     method: tuple[tuple[str, str], ...]
 
 
-Row = tuple[str, ...]
+Cell = str | tuple[str, ...]  # a tuple: one line per record, in a cell that holds several
+Row = tuple[Cell, ...]
 Rows = Callable[[Sequence[Observation]], Iterable[Row]]
 
 
@@ -79,6 +80,12 @@ def _text(value: object) -> str:
     return NOT_RECORDED if value is None or value == "" else str(value)
 
 
+def _lines(values: Iterable[str]) -> Cell:
+    """Several records stay apart, so that a line break inside one of them cannot pass for a new record."""
+    lines = tuple(sorted(set(values)))
+    return lines[0] if len(lines) == 1 else lines or ""
+
+
 def _state(o: Observation) -> str:
     return {True: PRESENT, False: ABSENT}.get(o.attributes.get("present"), NOT_RECORDED)
 
@@ -86,7 +93,7 @@ def _state(o: Observation) -> str:
 def _records(o: Observation) -> str:
     if o.attributes.get("present") is False:
         return NOT_APPLICABLE
-    return _text("\n".join(o.attributes.get("records") or ()))
+    return _lines(o.attributes.get("records") or ()) or NOT_RECORDED
 
 
 def _day(value: object) -> str:
@@ -158,8 +165,8 @@ def _dnssec(observations):
         zone = zones.get(domain)
         state, ds = (_state(zone), zone.attributes.get("ds_records")) if zone else (UNCHECKED, None)
         none = NOT_APPLICABLE if state == ABSENT else NOT_RECORDED
-        yield (domain, state, UNCHECKED if ds is None else "\n".join(ds) or ABSENT,
-               "\n".join(sorted(keys.get(domain, ()))) or none)
+        yield (domain, state, UNCHECKED if ds is None else _lines(ds) or ABSENT,
+               _lines(keys.get(domain, ())) or none)
 
 
 def _domain(o: Observation) -> str:
@@ -205,8 +212,8 @@ def _dane(observations):
         if attrs.get("present") is False:
             records = dnssec = NOT_APPLICABLE
         else:
-            records = _text("\n".join(" ".join(_text(r.get(f)) for f in ("usage", "selector", "matching_type", "data"))
-                                      for r in attrs.get("records") or ()))
+            records = _lines(" ".join(_text(r.get(f)) for f in ("usage", "selector", "matching_type", "data"))
+                             for r in attrs.get("records") or ()) or NOT_RECORDED
             dnssec = _text(_ZONE_STATES.get(attrs.get("dnssec"), attrs.get("dnssec")))
         yield attrs.get("name") or o.key.partition(":")[2], _state(o), records, dnssec, seen
 
@@ -256,13 +263,17 @@ def _kind(target: str) -> str:
     return target.partition("://")[0]
 
 
+def _order(row: Row) -> tuple[tuple[str, ...], ...]:
+    return tuple((cell,) if isinstance(cell, str) else cell for cell in row)
+
+
 def _inventory(observations: Sequence[Observation], gaps: Sequence[Gap]) -> tuple[Table, ...]:
     tables = []
     for table_id, title, columns, rows, empty, controls, kinds in _TABLES:
         if any(_kind(g.target) in kinds if g.control in (WHOLE_TARGET, _ANY) else g.control.startswith(controls)
                for g in gaps):
             empty += " Ce contrôle n'a pas abouti partout : voir « Non vérifié »."
-        tables.append(Table(table_id, title, columns, tuple(sorted(set(rows(observations)))), empty))
+        tables.append(Table(table_id, title, columns, tuple(sorted(set(rows(observations)), key=_order)), empty))
     return tuple(tables)
 
 
