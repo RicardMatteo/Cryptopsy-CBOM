@@ -237,3 +237,11 @@ def test_several_records_are_separate_lines_of_one_cell():
     result = report(spf, zone(ds=["2 13 2 ab", "1 13 2 cd"]))
     assert table(result, "spf").rows == (("example.com", PRESENT, ("v=spf1\n+all", "v=spf1 -all")),)
     assert table(result, "dnssec").rows[0][2] == ("1 13 2 cd", "2 13 2 ab")
+
+
+@pytest.mark.parametrize("bad", ["tls a.example.com", "ssh a.example.com:22", "tls b.example.org:443",
+                                 "tls a.example.com:99999", "smtp a.example.com:25 extra", "scope"])
+def test_one_unreadable_target_line_keeps_the_others(bad):
+    from cbom.report.model import _declared
+    text = f"scope example.com\ntls a.example.com:443\n{bad}\ndns example.com  # domain\n"
+    assert _declared(text) == (("example.com",), ("tls://a.example.com:443", "dns://example.com"))

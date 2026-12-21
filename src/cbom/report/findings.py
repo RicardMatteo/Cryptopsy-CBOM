@@ -12,7 +12,7 @@ EXPIRY_NOTICE = timedelta(days=30)
 _SSL = ("SSLv2", "SSLv3")
 _OLD_TLS = ("TLSv1.0", "TLSv1.1")
 _BEFORE_TLS13 = (*_SSL, *_OLD_TLS, "TLSv1.2")
-_DNSSEC_RSA = (5, 7, 8, 10)
+_DNSSEC_RSA = (1, 5, 7, 8, 10)  # RSAMD5, RSASHA1, RSASHA1-NSEC3-SHA1, RSASHA256, RSASHA512
 # RFC 9989 section 4.10.1: p=none when the record has a valid rua, no DMARC processing otherwise.
 _AS_NONE = "équivaut au mieux à « p=none »"
 
@@ -63,8 +63,18 @@ def _protocol(versions: Sequence[str]) -> Condition:
     return condition
 
 
+def _sent_root(o: Observation) -> bool:
+    """A self-issued certificate above the leaf: clients validate with their own copy, not with this one.
+    Without a position (older rows), the certificate is taken for a leaf."""
+    attrs = o.attributes
+    position = text(attrs, "position")
+    return position is not None and position != "leaf" and text(attrs, "subject") == text(attrs, "issuer")
+
+
 def _expiry(observations: Sequence[Observation]) -> Iterator[tuple[Observation, datetime]]:
     for o in _known(observations, AssetKind.CERTIFICATE):
+        if _sent_root(o):
+            continue
         try:
             not_after = datetime.fromisoformat(text(o.attributes, "not_after") or "")
         except ValueError:  # damaged row: the date is unknown
@@ -90,6 +100,8 @@ def _rsa_keys(observations: Sequence[Observation]) -> Iterator[tuple[Observation
             continue
         attrs = o.attributes
         if o.kind is AssetKind.CERTIFICATE:
+            if _sent_root(o):
+                continue
             key = mapping(attrs, "public_key") or {}
             rsa, size, subject = text(key, "algorithm") == "RSA", number(key, "size"), certificate_name(o)
         elif o.kind is AssetKind.DKIM_KEY:
@@ -117,7 +129,7 @@ def _rsa(smallest: int, largest: int) -> Condition:
 def _cert_weak_hash(observations):
     for o in _known(observations, AssetKind.CERTIFICATE):
         attrs = o.attributes
-        if text(attrs, "position") != "leaf" and text(attrs, "subject") == text(attrs, "issuer"):
+        if _sent_root(o):
             continue  # a root is trusted for itself: its own signature proves nothing
         name = text(mapping(attrs, "signature_algorithm") or {}, "name") or ""
         if re.search("sha1|md5", name, re.IGNORECASE):
@@ -145,25 +157,68 @@ def _dmarc_unknown(observations: Sequence[Observation]) -> Iterator[str]:
             yield o.target.partition("://")[2]
 
 
+_UNKNOWN = object()  # a DMARC record that cannot be judged
+
+
+def _dmarc_weakness(o: Observation) -> str | None | object:
+    """Why a present DMARC record does not ask to block (None if it does), or _UNKNOWN when unreadable."""
+    rule = o.attributes.get("dmarc_policy", _UNKNOWN)  # None: the record has no p= tag
+    if rule is not None and not isinstance(rule, str):
+        return _UNKNOWN
+    if not rule:
+        return f"aucune règle « p= » : {_AS_NONE}"
+    if rule.lower() == "none":
+        return "p=none"
+    if rule.lower() not in ("quarantine", "reject"):
+        return f"règle « p={rule} » non valide : {_AS_NONE}"
+    return None
+
+
+def _subdomain_rule(o: Observation) -> str | None:
+    """The sp= tag of the record, lower case; None when absent or unreadable."""
+    records = texts(o.attributes, "records")
+    if not records:
+        return None
+    for tag in records[0].split(";"):
+        name, sep, value = tag.partition("=")
+        if sep and name.strip().lower() == "sp":
+            return value.strip().lower()
+    return None
+
+
+def _cover(parent: Observation | None) -> str | None:
+    """Why the record of a parent leaves its subdomains unprotected; None if it protects them or may do so."""
+    if parent is None or flag(parent.attributes, "present") is not True:
+        return None  # lookup failed or presence unreadable: it may provide a policy
+    weakness, domain = _dmarc_weakness(parent), text(parent.attributes, "domain")
+    if weakness is _UNKNOWN:
+        return None
+    if weakness is not None:
+        return f"celui de {domain} n'impose pas de blocage"
+    if _subdomain_rule(parent) == "none":  # unknown in older rows without the record: taken as protecting
+        return f"celui de {domain} ne bloque rien pour ses sous-domaines (« sp=none »)"
+    return None
+
+
 def _dmarc_weak(observations):
     records = [o for o in _known(observations, AssetKind.MAIL_POLICY)
                if text(o.attributes, "policy") == "dmarc" and text(o.attributes, "domain")]
-    # A parent domain provides the policy, or may do so when its own lookup failed.
-    parents = {text(o.attributes, "domain") for o in records if flag(o.attributes, "present") is not False}
-    parents |= {*_dmarc_unknown(observations)}
+    # Policy discovery walks up the tree: the nearest parent with a record, or whose lookup failed, decides.
+    parents: dict[str, Observation | None] = {
+        text(o.attributes, "domain"): o for o in records if flag(o.attributes, "present") is not False}
+    parents |= dict.fromkeys(_dmarc_unknown(observations))
     for o in records:
         domain, present = text(o.attributes, "domain"), flag(o.attributes, "present")
-        if present is False and not any(domain.endswith(f".{parent}") for parent in parents):
-            yield _place(domain, "aucun enregistrement DMARC", o)
-        elif present and (o.attributes.get("dmarc_policy", 0) is None
-                          or text(o.attributes, "dmarc_policy") is not None):
-            policy = o.attributes["dmarc_policy"]  # None: the record has no p= tag
-            if not policy:
-                yield _place(domain, f"aucune règle « p= » : {_AS_NONE}", o)
-            elif policy.lower() == "none":
-                yield _place(domain, "p=none", o)
-            elif policy.lower() not in ("quarantine", "reject"):
-                yield _place(domain, f"règle « p={policy} » non valide : {_AS_NONE}", o)
+        if present is False:
+            nearest = max((p for p in parents if domain.endswith(f".{p}")), key=len, default=None)
+            if nearest is None:
+                yield _place(domain, "aucun enregistrement DMARC", o)
+            elif (why := _cover(parents[nearest])) is not None:
+                yield _place(domain, f"aucun enregistrement DMARC, et {why}", o, parents[nearest])
+        elif present:
+            weakness = _dmarc_weakness(o)
+            if weakness is not None and weakness is not _UNKNOWN:
+                yield _place(domain, weakness, o)
 
 
 def _tlsa_unsigned(observations):

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from cbom.core.model import AssetKind, Confidence, Observation, undetermined
-from cbom.core.scope import TargetsFileError, normalize_host, parse_targets_file
+from cbom.core.scope import TargetsFileError, is_valid_host, normalize_host, parse_targets_file
 from cbom.core.store import RunInfo, RunState, RunStatus
 from cbom.report.coverage import Coverage, measure
 from cbom.report.findings import Finding, certificate_name, evaluate
@@ -285,13 +285,26 @@ def _inventory(observations: Sequence[Observation], gaps: Sequence[Gap]) -> tupl
 
 
 def _declared(targets_text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(scope, targets) of the targets file stored with the run; without targets if it cannot be parsed."""
+    """(scope, targets) of the targets file stored with the run. A file that cannot be parsed as a whole keeps
+    every line that can: one bad line must not hide the other targets."""
     try:
         parsed = parse_targets_file(targets_text, kinds=_TARGET_KINDS)
         return parsed.scope, tuple(t.uri for t in parsed.targets)
     except TargetsFileError:
-        lines = (line.split("#", 1)[0].split() for line in targets_text.splitlines())
-        return tuple(dict.fromkeys(normalize_host(w[1]) for w in lines if len(w) == 2 and w[0] == "scope")), ()
+        pass
+    lines = [words for words in (line.split("#", 1)[0].split() for line in targets_text.splitlines()) if words]
+    scope = tuple(dict.fromkeys(normalize_host(w[1]) for w in lines if len(w) == 2 and w[0] == "scope"))
+    header = "".join(f"scope {domain}\n" for domain in scope if is_valid_host(domain))
+    targets: dict[str, None] = {}
+    for words in lines:
+        if words[0] == "scope":
+            continue
+        try:
+            parsed = parse_targets_file(header + " ".join(words), kinds=_TARGET_KINDS)
+        except TargetsFileError:
+            continue
+        targets |= dict.fromkeys(t.uri for t in parsed.targets)
+    return scope, tuple(targets)
 
 
 def _not_finished(target: str, run: RunInfo) -> Iterator[Observation]:

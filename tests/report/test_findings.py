@@ -271,3 +271,61 @@ def test_every_rule_is_complete():
         assert len(re.findall(r"[.!?](?:\s|$)", rule.why)) <= 2, rule.id
         assert rule.sources
         assert all(s.label and s.reference and s.url.startswith("https://") for s in rule.sources)
+
+
+ROOT = dict(subject="CN=Example Root", issuer="CN=Example Root")
+
+
+@pytest.mark.parametrize("rule, root", [
+    ("cert-expired", cert(not_after=T0 - timedelta(days=1), **ROOT, position="intermediate")),
+    ("cert-expiring", cert(not_after=T0 + timedelta(days=3), **ROOT, position="intermediate")),
+    ("rsa-short", cert(size=1024, **ROOT, position="intermediate")),
+    ("rsa-2030", cert(size=2048, **ROOT, position="intermediate")),
+])
+def test_a_root_in_the_chain_is_not_judged(rule, root):
+    """A client validates with its own copy of the root, not with the one the server sends."""
+    assert rule not in ids(root)
+    leaf = make_observation(**{**root.__dict__, "attributes": {**root.attributes, "position": "leaf"}})
+    assert rule in ids(leaf)
+    unknown = make_observation(**{**root.__dict__, "attributes": {
+        k: v for k, v in root.attributes.items() if k != "position"}})
+    assert rule in ids(unknown)  # an older row without position: taken for a leaf
+
+
+def test_self_signed_leaf_with_sha1_is_reported():
+    assert ids(cert(position="leaf", signature=SHA1, **ROOT)) == {"cert-weak-hash"}
+    without_position = cert(signature=SHA1, **ROOT)
+    without_position = make_observation(**{**without_position.__dict__, "attributes": {
+        k: v for k, v in without_position.attributes.items() if k != "position"}})
+    assert ids(without_position) == {"cert-weak-hash"}
+
+
+@pytest.mark.parametrize("size, rule", [(1024, "rsa-short"), (2048, "rsa-2030")])
+def test_rsamd5_is_rsa(size, rule):
+    assert ids(dnskey(size=size, algorithm=1)) == {rule}
+
+
+@pytest.mark.parametrize("parent, expected", [
+    (dmarc(records=["v=DMARC1; p=reject"]), set()),
+    (dmarc(records=["v=DMARC1; p=reject; sp=quarantine"]), set()),
+    (dmarc(records=["v=DMARC1; p=reject; SP = None "]), {"dmarc-weak"}),
+    (dmarc(policy="none", records=["v=DMARC1; p=none"]), {"dmarc-weak"}),
+    (dmarc(policy="bogus", records=["v=DMARC1; p=bogus"]), {"dmarc-weak"}),
+    (dmarc(policy=None, records=["v=DMARC1"]), {"dmarc-weak"}),
+    (dmarc(records=["v=DMARC1; p=reject; sp=none"], weak=True), {"dmarc-weak"}),
+    (dmarc(policy=["reject"], records=["v=DMARC1; p=reject"]), set()),  # unreadable: unknown
+    (dmarc(), set()),  # older row without the record: sp unknown
+])
+def test_parent_dmarc_covers_a_subdomain_only_when_it_protects_it(parent, expected):
+    sub = dmarc("mail.example.com", present=False)
+    found = {(f.rule.id, p.subject) for f in evaluate([sub, parent]) for p in f.places}
+    assert {rule for rule, subject in found if subject == "mail.example.com"} == expected
+
+
+def test_nearest_parent_decides():
+    sub = dmarc("a.mail.example.com", present=False)
+    weak = dmarc("mail.example.com", policy="none", records=["v=DMARC1; p=none"])
+    strong = dmarc(records=["v=DMARC1; p=reject"])
+    assert "a.mail.example.com" in {p.subject for f in evaluate([sub, weak, strong]) for p in f.places}
+    absent = dmarc("mail.example.com", present=False)
+    assert evaluate([sub, absent, strong]) == ()  # without a record of its own, the next parent decides
