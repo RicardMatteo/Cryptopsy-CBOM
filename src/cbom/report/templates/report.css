@@ -107,6 +107,13 @@ tbody tr{border-bottom:1px solid var(--trait)}
 .zone::before{content:"";position:absolute;inset:0 auto 0 0;width:calc(var(--marge) - 1.25rem);min-width:.5rem;background:var(--hachure);border-right:2px solid var(--encre)}
 .zone table{margin-top:1rem}
 .origine{color:var(--encre2)}
+.cible{border:1px dashed currentColor;padding:0 .25em;color:var(--encre);white-space:nowrap}
+.pour{color:var(--encre2);font-size:.85rem}
+p.pour{margin-top:.45rem}
+.message+.message{margin-top:.45rem}
+.cause>tr:first-child{border-bottom:0;padding-bottom:0}
+.cause .ou td{padding-top:0}
+.ou .groupe{margin:0}.ou .groupe+.groupe{margin-top:.5rem}
 
 .methode dl{display:grid;grid-template-columns:11rem minmax(0,68ch);gap:1rem 1.5rem;margin-top:1.25rem}
 .methode dt{font-weight:700}
@@ -132,6 +139,7 @@ table,caption,tbody,tr,tbody th,td{display:block;width:auto}
 tbody tr{padding:.7rem 0}
 tbody th,td{padding:.1rem 0;min-width:0}
 td::before{content:attr(data-c) " : ";color:var(--encre2)}
+td:empty{display:none}
 .zone{padding-left:1.75rem}.zone::before{width:.75rem}}
 
 /* 11. A4 */

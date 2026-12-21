@@ -6,7 +6,7 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from cbom.export.text import printable
 from cbom.report.findings import Place
 from cbom.report.gaps import Gap
-from cbom.report.model import UNCHECKED, Report
+from cbom.report.model import NOT_RECORDED, UNCHECKED, Report
 
 
 def _finalize(value: object) -> object:
@@ -37,7 +37,7 @@ def _split(target: str) -> tuple[str, str, int | None] | None:
     if kind == "dns":
         return kind, rest, None
     name, sep, port = rest.rpartition(":")
-    if not sep or not name or not port.isdigit():
+    if not sep or not name or not (port.isascii() and port.isdigit()):
         return None
     return kind, name, int(port)
 
@@ -68,18 +68,58 @@ def _services(targets: Sequence[str]) -> list[tuple[str, list[str]]]:
     return [(label, names) for (_, _, label), names in sorted(groups.items())]
 
 
-def _causes(gaps: Sequence[Gap]) -> list[tuple[str, str, str, bool, list[str]]]:
-    """(control, explanation, detail, partial, targets), one row per cause."""
-    groups: dict[tuple[str, str, str, bool], list[str]] = {}
+TARGET = "\x00cible\x00"  # in a message shown once for a group: the place of each target of the group
+
+
+def _forms(target: str) -> tuple[str, ...]:
+    """How a message may write its target, from the most to the least precise."""
+    parts, rest = _split(target), target.partition("://")[2]
+    return tuple(dict.fromkeys(f for f in (target, rest, parts and parts[1]) if f))
+
+
+def _template(gaps: Sequence[Gap]) -> str | None:
+    """The one message of these gaps once each target is replaced by TARGET, when they differ by nothing else.
+    Each message writes its target the same way, so that putting the target back gives the message exactly."""
+    for index in range(3):
+        templates = set()
+        for g in gaps:
+            forms = _forms(g.target)
+            if TARGET in g.detail or index >= len(forms) or forms[index] not in g.detail:
+                break
+            templates.add(g.detail.replace(forms[index], TARGET))
+        else:
+            if len(templates) == 1:
+                return templates.pop()
+    return None
+
+
+def _causes(gaps: Sequence[Gap]) -> list[tuple[str, str, bool, list[str], list[tuple[list[str], str]]]]:
+    """(control, explanation, partial, targets, messages), one row per cause. Each distinct message is shown once,
+    with the targets it concerns ([] for all of them); messages that differ only by their target make one, where
+    TARGET marks the place of each."""
+    groups: dict[tuple[str, str, bool], list[Gap]] = {}
     for g in gaps:
-        groups.setdefault((g.control, g.explanation, g.detail, g.partial), []).append(g.target)
-    return [(*key, targets) for key, targets in sorted(groups.items())]
+        groups.setdefault((g.control, g.explanation, g.partial), []).append(g)
+    causes = []
+    for key, members in sorted(groups.items()):
+        targets = list(dict.fromkeys(g.target for g in members))
+        details: dict[str, list[str]] = {}
+        for g in members:
+            details.setdefault(g.detail, []).append(g.target)
+        if len(details) == 1:
+            messages = [([], detail) for detail in details if detail]
+        elif (template := _template(members)) is not None:
+            messages = [([], template)]
+        else:
+            messages = [(list(dict.fromkeys(where)), detail) for detail, where in sorted(details.items()) if detail]
+        causes.append((*key, targets, messages))
+    return causes
 
 
 _ENV = Environment(loader=PackageLoader("cbom.report", "templates"), autoescape=True, undefined=StrictUndefined,
                    finalize=_finalize, trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
 _ENV.globals.update(count=_count, objects=_objects, causes=_causes, short=_short, services=_services,
-                    unchecked=UNCHECKED, dense=120)
+                    unchecked=(UNCHECKED, NOT_RECORDED), target=TARGET, dense=120)
 
 
 def render(report: Report) -> str:

@@ -186,3 +186,53 @@ def test_the_unverified_section_is_hatched_only_when_something_is_unverified():
     clean = render(report(state=RunState(RunStatus.COMPLETE, 0)))
     doubtful = render(report(undetermined(AssetKind.SERVICE, f"service:{a}", a, "test", "connection timed out", T0)))
     assert 'class="section" id="non-verifie"' in clean and 'class="section zone" id="non-verifie"' in doubtful
+
+
+def _unreachable(target, address="192.0.2.1"):
+    host = target.partition("://")[2]
+    reason = (f"connectivity error: no TLS version or cipher suite accepted by the server (tried {address})")
+    return undetermined(AssetKind.SERVICE, f"service:{target}", target, "tls.sslyze", reason, T0,
+                        detail=f'sslyze.errors.ServerTlsConfigurationNotSupported: {host} -> "TLS probing failed".')
+
+
+def test_one_cause_on_many_services_is_one_group_with_the_message_once():
+    from cbom.report.html import TARGET, _causes
+    targets = [f"tls://s{i}.example.com:443" for i in range(59)]
+    result = report(*(_unreachable(t) for t in targets))
+    groups = [c for c in _causes(result.gaps) if c[0] == "Service TLS"]
+    assert len(groups) == 1
+    control, explanation, partial, where, messages = groups[0]
+    assert sorted(where) == sorted(targets) and not partial
+    ((shown, message),) = messages
+    assert shown == [] and message == (
+        "connectivity error: no TLS version or cipher suite accepted by the server (tried 192.0.2.1) "
+        f'[sslyze.errors.ServerTlsConfigurationNotSupported: {TARGET} -> "TLS probing failed".]')
+    html = render(result)
+    section = html[html.index('id="non-verifie"'):html.index('id="methode"')]
+    assert section.count("ServerTlsConfigurationNotSupported") == 1
+    assert "TLS, port 443, 59 cibles" in section and all(f"<li>s{i}.example.com</li>" in section for i in range(59))
+
+
+def test_messages_that_differ_otherwise_are_each_shown_once_with_their_targets():
+    from cbom.report.html import _causes
+    a, b, c = (f"tls://{x}.example.com:443" for x in "abc")
+    result = report(_unreachable(a), _unreachable(b), _unreachable(c, "192.0.2.9"))
+    ((*_, where, messages),) = [g for g in _causes(result.gaps) if g[0] == "Service TLS"]
+    assert sorted(where) == [a, b, c]
+    assert [shown for shown, _ in messages] == [[a], [b], [c]]
+    assert ["192.0.2.9" in message for _, message in messages] == [False, False, True]
+    assert all(t.partition("://")[2] in m for (t,), m in messages)  # nothing is masked: the target stays
+
+
+def test_a_damaged_target_never_breaks_the_report():
+    from cbom.report.html import _services, _short
+    for target in ("tls://a:²", "tls://a:٣", "smtp://:25", "dns://"):
+        assert _short(target) == target and _services([target]) == [("Autres cibles", [target])]
+    html = render(report(undetermined(AssetKind.SERVICE, "service:x", "tls://a.example.com:²", "test", "x", T0)))
+    assert "tls://a.example.com:²" in html
+
+
+def test_a_value_not_recorded_is_hatched_like_an_unchecked_one():
+    a = "tls://a.example.com:443"
+    html = render(report(obs(AssetKind.PROTOCOL, f"protocol:{a}:TLSv1.3", a, version="TLSv1.3")))
+    assert re.search(r'<span class="trou" aria-hidden="true"></span>non enregistré', html)

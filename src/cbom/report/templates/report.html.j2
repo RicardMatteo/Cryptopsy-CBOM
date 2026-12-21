@@ -153,7 +153,7 @@
 <tr>
 {% for cell in row %}
 {% if loop.first %}<th scope="row">{% else %}<td data-c="{{ t.columns[loop.index0] }}">{% endif %}
-{% if cell is string %}{% if cell == unchecked %}<span class="trou" aria-hidden="true"></span>{% endif %}{{ cell }}{% else %}<ul class="lignes">{% for line in cell %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+{% if cell is string %}{% if cell in unchecked %}<span class="trou" aria-hidden="true"></span>{% endif %}{{ cell }}{% else %}<ul class="lignes">{% for line in cell %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
 {% if loop.first %}</th>{% else %}</td>{% endif %}
 {% endfor %}
 </tr>
@@ -171,26 +171,48 @@
 <p>Pour chaque ligne, nous ne savons pas. Ce n'est ni un problème, ni une absence de problème. Relancer le scan permet souvent de lever le doute.</p>
 {% if r.gaps %}
 <table>
-<caption>{{ count(r.gaps | length, "élément", "éléments") }}, par cause</caption>
+{% set rows = causes(r.gaps) %}
+<caption>{{ count(r.gaps | length, "élément", "éléments") }}, {{ "en une cause" if rows | length == 1 else "en " ~ rows | length ~ " causes" }}</caption>
 <thead>
-<tr><th scope="col">Ce qui manque</th><th scope="col">Où</th><th scope="col">Pourquoi</th><th scope="col">Message d'origine</th></tr>
+<tr><th scope="col">Ce qui manque</th><th scope="col">Pourquoi</th><th scope="col">Message d'origine</th></tr>
 </thead>
-<tbody>
-{% for control, explanation, detail, partial, targets in causes(r.gaps) %}
+{% for control, explanation, partial, targets, messages in rows %}
+<tbody class="cause">
 <tr>
 <th scope="row">{{ control }}{% if partial %} (le reste figure dans l'inventaire){% endif %}</th>
-<td data-c="Où"><ul class="lignes">{% for target in targets %}<li>{{ short(target) }}</li>{% endfor %}</ul></td>
 <td data-c="Pourquoi">{{ explanation }}</td>
-<td data-c="Message d'origine"><code class="origine">{{ detail }}</code></td>
-</tr>
+{% if not messages %}
+<td></td>
+{% else %}
+<td data-c="Message d'origine">
+{% for where, message in messages %}
+{% if where %}<p class="message">{% endif %}
+<code class="origine">{% for part in message.split(target) %}{% if not loop.first %}<span class="cible">cible</span>{% endif %}{{ part }}{% endfor %}</code>
+{% if where %} <span class="pour">({% for t in where %}{{ short(t) }}{{ ", " if not loop.last }}{% endfor %})</span></p>{% endif %}
+{% if target in message %}<p class="pour"><span class="cible">cible</span> tient la place de chacune des {{ count(targets | length, "cible", "cibles") }} ci-dessous.</p>{% endif %}
 {% endfor %}
+</td>
+{% endif %}
+</tr>
+<tr class="ou">
+<td colspan="3" data-c="Où">
+{% for label, items in services(targets) %}
+<div class="groupe">
+<p>{{ label }}, {{ count(items | length, "cible", "cibles") }}</p>
+<ul class="lieux">
+{% for item in items %}
+<li>{{ item }}</li>
+{% endfor %}
+</ul>
+</div>
+{% endfor %}
+</td>
+</tr>
 </tbody>
+{% endfor %}
 </table>
 {% elif not unverified %}
 <p>Aucun contrôle n'est resté sans réponse.</p>
-{% endif %}
-{% if unverified %}
-<p>Un contrôle qui n'a laissé aucun résultat compte aussi comme non vérifié dans la synthèse, même sans ligne ici.</p>
 {% endif %}
 </section>
 <section class="section methode" id="methode">

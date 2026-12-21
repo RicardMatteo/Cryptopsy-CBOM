@@ -56,16 +56,32 @@ def _concerned(o: Observation) -> tuple[str, ...]:
     return controls or _expected(o.target)
 
 
-def measure(observations: Sequence[Observation], targets: Iterable[str],
-            missing: Iterable[str]) -> tuple[Coverage, ...]:
-    """One count per (target, control) pair expected from the scheme of the target."""
+def unverified(observations: Sequence[Observation], targets: Iterable[str],
+               missing: Iterable[str]) -> set[tuple[str, str]]:
+    """The (target, control) pairs, expected from the scheme of the target, that nothing proves."""
     doubtful = {(o.target, c) for o in observations
                 if not o.determined or partial_gaps(o) or not proves(o) for c in _concerned(o)}
     doubtful |= {(t, c) for t in missing for c in _expected(t)}
     proved = {(o.target, _part(o)) for o in observations if o.determined}
+    return {(target, control) for target in set(targets) for control in _expected(target)
+            if (target, control) in doubtful or not all((target, p) in proved for p in _CONTROLS[control])}
+
+
+def explained(observations: Sequence[Observation], missing: Iterable[str]) -> set[tuple[str, str]]:
+    """The pairs that a gap of these observations, or a missing target, already speaks for."""
+    pairs = {(o.target, c) for o in observations if not o.determined or partial_gaps(o) for c in _concerned(o)}
+    return pairs | {(t, c) for t in missing for c in _expected(t)}
+
+
+def measure(observations: Sequence[Observation], targets: Iterable[str],
+            missing: Iterable[str]) -> tuple[Coverage, ...]:
+    """One count per (target, control) pair expected from the scheme of the target."""
+    targets, missing = set(targets), tuple(missing)
     counts = {c: [0, 0] for c in _CONTROLS}
-    for target in set(targets):
+    for target in targets:
         for control in _expected(target):
-            verified = (target, control) not in doubtful and all((target, p) in proved for p in _CONTROLS[control])
-            counts[control][not verified] += 1
+            counts[control][0] += 1
+    for _, control in unverified(observations, targets, missing):
+        counts[control][0] -= 1
+        counts[control][1] += 1
     return tuple(Coverage(c, *n) for c, n in counts.items() if sum(n))

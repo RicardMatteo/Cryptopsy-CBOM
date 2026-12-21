@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from cbom.core.model import AssetKind, Confidence, Observation, undetermined
 from cbom.core.scope import TargetsFileError, is_valid_host, normalize_host, parse_targets_file
 from cbom.core.store import RunInfo, RunState, RunStatus
-from cbom.report.coverage import Coverage, measure
+from cbom.report.coverage import Coverage, explained, measure, unverified
 from cbom.report.findings import Finding, certificate_name, evaluate
 from cbom.report.gaps import WHOLE_TARGET, Gap, collect
 from cbom.report.rules import RULES_VERSION, Level
@@ -247,7 +247,7 @@ _TABLES: tuple[tuple[str, str, tuple[str, ...], Rows, str, tuple[str, ...], tupl
     ("cles", "Clés publiques des certificats", ("Clé", "Empreinte SHA-256", "Certificats", "Vu sur"), _keys,
      "Aucune clé de certificat n'a été observée.", (_SERVICE, "Certificat"), _TLS_KINDS),
     ("protocoles", "Protocoles et suites", ("Service", "Version", "Suites acceptées", "Adresse testée"), _protocols,
-     "Aucune version de TLS n'a été observée.", (_SERVICE, "Version de TLS", "TLS ", "SSL "), _TLS_KINDS),
+     "Aucune version de TLS n'a été observée.", (_SERVICE, "Version", "TLS ", "SSL "), _TLS_KINDS),
     ("groupes", "Groupes d'échange de clés", ("Groupe", "Type", "Post-quantique", "Vu sur"), _groups,
      "Aucun groupe d'échange de clés n'a été observé.", (_SERVICE, "Échange de clés"), _TLS_KINDS),
     ("dnssec", "DNSSEC", ("Domaine", "DNSSEC", "DS chez le parent", "Clés publiées"), _dnssec,
@@ -328,7 +328,7 @@ def _count(number: int, singular: str, plural: str) -> str:
     return f"{number} {singular if number < 2 else plural}"
 
 
-def _status_text(state: RunState, gaps: Sequence[Gap]) -> str:
+def _status_text(state: RunState, coverage: Sequence[Coverage], gaps: Sequence[Gap]) -> str:
     if state.status is RunStatus.COMPLETE:
         text = f"Scan terminé : {_count(state.planned, 'cible prévue, traitée', 'cibles prévues, toutes traitées')}."
     elif state.status is RunStatus.UNKNOWN:
@@ -339,10 +339,23 @@ def _status_text(state: RunState, gaps: Sequence[Gap]) -> str:
                 "complet. Les résultats sont partiels.")
     else:
         text = "Scan interrompu avant sa clôture : toutes les cibles prévues ont pourtant été traitées."
-    if gaps:
+    doubtful = sum(c.unverified for c in coverage)
+    total = doubtful + sum(c.verified for c in coverage)
+    if doubtful:  # the same unit as the summary: controls, one per target and kind of check
+        text += (f" {doubtful} {'contrôle' if doubtful < 2 else 'contrôles'} sur {total} "
+                 f"{"n'a pas pu être vérifié" if doubtful < 2 else "n'ont pas pu être vérifiés"} : l'absence de "
+                 "constat sur ces points ne signifie pas que tout va bien.")
+    elif gaps:  # gaps on targets of a kind no control is counted for
         text += (f" La partie « Non vérifié » contient {_count(len(gaps), 'élément', 'éléments')} : l'absence de "
                  "constat sur ces points ne signifie pas que tout va bien.")
     return text
+
+
+def _unexplained(observations: Sequence[Observation], targets: Iterable[str],
+                 missing: Sequence[str]) -> Iterator[Gap]:
+    """A control counted as unverified without any gap to say why: no row, or rows that prove nothing."""
+    for target, control in sorted(unverified(observations, targets, missing) - explained(observations, missing)):
+        yield Gap(target, control, "Aucun résultat exploitable n'est enregistré pour ce contrôle.", "", False)
 
 
 _METHOD = (
@@ -369,13 +382,15 @@ def build_report(observations: Sequence[Observation], run: RunInfo, state: RunSt
         state = replace(state, missing=tuple(t for t in declared if t not in observed))
     targets = observed | {*declared, *state.missing}
     findings = evaluate([*observations, *(o for target in state.missing for o in _not_finished(target, run))])
-    gaps = collect(observations, state)
+    coverage = measure(observations, targets, state.missing)
+    gaps = tuple(sorted((*collect(observations, state), *_unexplained(observations, targets, state.missing)),
+                        key=lambda g: (g.target, g.control, g.detail, g.partial)))
     return Report(
         scope=scope, run_id=run.run_id,
         started_at=f"{run.started_at.astimezone(UTC):%d/%m/%Y à %H:%M} UTC",
         target_count=state.planned or len(targets),
-        status=state.status, status_text=_status_text(state, gaps), rules_version=RULES_VERSION,
+        status=state.status, status_text=_status_text(state, coverage, gaps), rules_version=RULES_VERSION,
         findings=findings, counts=tuple((level, sum(f.rule.level is level for f in findings)) for level in Level),
-        pqc=_pqc(observations, findings, targets), coverage=measure(observations, targets, state.missing),
+        pqc=_pqc(observations, findings, targets), coverage=coverage,
         inventory=_inventory(observations, gaps), gaps=gaps,
         method=_METHOD)

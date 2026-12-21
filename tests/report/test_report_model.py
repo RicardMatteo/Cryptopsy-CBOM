@@ -5,6 +5,7 @@ import pytest
 
 from cbom.core.model import AssetKind, undetermined
 from cbom.core.store import RunInfo, RunState, RunStatus
+from cbom.report.coverage import unverified
 from cbom.report.model import ABSENT, NOT_RECORDED, PRESENT, UNCHECKED, build_report
 from cbom.report.rules import RULES_VERSION, Level
 from helpers.factories import T0, make_observation
@@ -78,7 +79,8 @@ def test_unreadable_targets_text_keeps_the_scope():
 
 def test_incomplete_run_lists_the_missing_target():
     result = report(group(), state=RunState(RunStatus.INCOMPLETE, 3, (B, DNS)))
-    assert [(g.target, g.control) for g in result.gaps] == [(DNS, "Cible entière"), (B, "Cible entière")]
+    assert [(g.target, g.control) for g in result.gaps if g.target != A] == [(DNS, "Cible entière"),
+                                                                             (B, "Cible entière")]
     assert result.pqc.unknown == (B,)
     assert "interrompu" in result.status_text and "2 cibles sur 3" in result.status_text
     assert result.target_count == 3
@@ -91,14 +93,14 @@ def test_interrupted_target_is_never_taken_for_an_absence():
     result = report(*seen, state=RunState(RunStatus.INCOMPLETE, 3, (A, DNS)))
     assert result.findings == ()
     assert result.pqc.unknown == (A,)
-    assert len(result.gaps) == 2
+    assert {g.target for g in result.gaps if g.control == "Cible entière"} == {A, DNS}
 
 
 def test_unknown_run_cannot_prove_completeness():
     run = RunInfo("ab" * 16, T0, TEXT + "tls a.example.com:443\ntls b.example.com:443\n")
     result = report(group(), state=RunState(RunStatus.UNKNOWN), run=run)
     assert "rien ne prouve" in result.status_text
-    assert [g.target for g in result.gaps] == [B]             # declared, never observed
+    assert [g.target for g in result.gaps if g.control == "Cible entière"] == [B]  # declared, never observed
     assert result.pqc.unknown == (B,)
     assert result.target_count == 2
 
@@ -127,7 +129,7 @@ def test_counts_always_have_the_three_levels():
 
 def test_partial_gap_keeps_its_row():
     result = report(zone(ds=None, gaps=["dnssec:ds_status: DNS error: timeout"]))
-    (found,) = result.gaps
+    (found,) = (g for g in result.gaps if g.control == "DNSSEC")
     assert found.partial
     assert table(result, "dnssec").rows == (("example.com", PRESENT, UNCHECKED, NOT_RECORDED),)
 
@@ -207,7 +209,12 @@ def test_zero_observations_give_a_full_report():
     ([undetermined(AssetKind.COLLECTOR_ERROR, "e", DNS, "dns.mailpolicy", "x", T0)], {"spf", "dmarc"}),
 ])
 def test_empty_table_says_when_the_check_did_not_succeed(found, unchecked):
-    assert {t.id for t in report(*found).inventory if "n'a pas abouti" in t.empty} == unchecked
+    sound = [protocol(), cert(), group(), obs(AssetKind.DANE, "dane:a", A, present=False), zone(present=False),
+             obs(AssetKind.DKIM_KEY, "dkim:example.com:s1", DNS, algorithm="RSA", revoked=False), policy("spf"),
+             policy("dmarc", dmarc_policy="reject"), policy("mta-sts", sts_policy={"mode": "enforce"}),
+             policy("tls-rpt")]
+    assert {t.id for t in report(*sound).inventory if "n'a pas abouti" in t.empty} == set()
+    assert {t.id for t in report(*sound, *found).inventory if "n'a pas abouti" in t.empty} == unchecked
 
 
 def test_missing_targets_show_in_the_empty_tables():
@@ -245,3 +252,57 @@ def test_one_unreadable_target_line_keeps_the_others(bad):
     from cbom.report.model import _declared
     text = f"scope example.com\ntls a.example.com:443\n{bad}\ndns example.com  # domain\n"
     assert _declared(text) == (("example.com",), ("tls://a.example.com:443", "dns://example.com"))
+
+
+def _named(control: str) -> set[str] | None:
+    """Coverage controls a gap row speaks for; None: every control of its target."""
+    if control in ("Cible entière", "Contrôle interrompu", "Politique de messagerie"):
+        return None
+    if control == "Service TLS":
+        return {"Versions de TLS", "Certificats", "Échange de clés"}
+    if control.startswith(("TLS ", "SSL ", "Version")):
+        return {"Versions de TLS"}
+    named = {"Certificat": "Certificats", "SPF": "SPF et DMARC", "DMARC": "SPF et DMARC", "TLS-RPT": "MTA-STS",
+             "MTA-STS et TLS-RPT": "MTA-STS"}
+    return {named.get(control, control)}
+
+
+SCENARIOS = {
+    "protocol only": ([protocol()], None),
+    "certificate only, not declared": ([cert()], None),
+    "rows without their proof": ([cert(not_after=None), protocol(version=None), group(pqc=None)], None),
+    "unreachable service": ([gap(AssetKind.SERVICE, f"service:{A}")], None),
+    "one domain row": ([policy("spf")], None),
+    "missing target": ([group()], RunState(RunStatus.INCOMPLETE, 3, (B, DNS))),
+    "unknown run": ([group()], RunState(RunStatus.UNKNOWN)),
+    "partial row": ([zone(ds=None, gaps=["dnssec:ds_status: DNS error: timeout"])], None),
+}
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_every_unverified_control_has_its_line_in_non_verifie(name):
+    observations, state = SCENARIOS[name]
+    run = RunInfo("ab" * 16, T0, TEXT + "tls a.example.com:443\ntls b.example.com:443\n")
+    result = report(*observations, state=state, run=run)
+    missing = {g.target for g in result.gaps if g.control == "Cible entière"}
+    pairs = unverified(observations, {o.target for o in observations} | {A, B} | missing, missing)
+    assert pairs and len(pairs) == sum(c.unverified for c in result.coverage)
+    for target, control in pairs:
+        assert any(g.target == target and (_named(g.control) is None or control in _named(g.control))
+                   for g in result.gaps), (target, control)
+    assert "ne signifie pas que tout va bien" in result.status_text
+
+
+def test_a_control_without_any_result_says_so():
+    result = report(protocol())
+    assert {(g.control, g.explanation, g.detail, g.partial) for g in result.gaps} == {
+        (c, "Aucun résultat exploitable n'est enregistré pour ce contrôle.", "", False)
+        for c in ("Certificats", "Échange de clés", "DANE")}
+    assert "3 contrôles sur 4" in result.status_text
+
+
+def test_the_header_counts_in_controls_like_the_summary():
+    result = report(gap(AssetKind.SERVICE, f"service:{A}"), protocol(B), cert(B), group(target=B),
+                    obs(AssetKind.DANE, "dane:b", B, present=False))
+    assert "4 contrôles sur 8 n'ont pas pu être vérifiés" in result.status_text
+    assert "élément" not in result.status_text
