@@ -287,3 +287,22 @@ def test_packet_round_trip():
         assert len(wire) % 8 == 0
         t, payload, rest = split_packet(wire + b"more")
         assert (t, payload, rest) == (20, p, b"more")
+
+
+def test_host_key_malformed_never_raise_other():
+    rng = random.Random(4321)
+    blobs = [_pub_blob(p) for p in sorted((DATA / "keys").glob("*.pub"))]
+    for blob in blobs:
+        for cut in range(len(blob)):
+            try:
+                parse_host_key(blob[:cut])
+            except SshWireError:
+                pass
+        for _ in range(300):
+            b = bytearray(blob[: rng.randrange(1, len(blob) + 1)])
+            for _ in range(rng.randrange(1, 4)):
+                b[rng.randrange(len(b))] ^= 1 << rng.randrange(8)
+            try:
+                parse_host_key(bytes(b))
+            except SshWireError:
+                pass
