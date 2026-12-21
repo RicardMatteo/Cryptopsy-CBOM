@@ -1,17 +1,163 @@
-/* Minimal layout. Only static rules: nothing observed is ever written here. */
-:root { color-scheme: light dark; }
-body { margin: 0 auto; max-width: 72rem; padding: 1rem; font-family: system-ui, sans-serif; line-height: 1.45; }
-body, td, th, li, p, code { overflow-wrap: anywhere; }
-table { border-collapse: collapse; width: 100%; margin: .5rem 0 1.5rem; }
-th, td { border: 1px solid; padding: .3rem .5rem; text-align: left; vertical-align: top; }
-ul.lignes { list-style: none; margin: 0; padding: 0; }
-article.constat { margin: 1.5rem 0; }
-dt { font-weight: bold; }
-.saut { position: absolute; left: -999rem; }
-.saut:focus { left: 1rem; }
-@media print {
-  .saut, nav { display: none; }
-  thead { display: table-header-group; }
-  article.constat, tr { break-inside: avoid; }
-  a { color: inherit; }
-}
+/* The client report. Only static rules: nothing observed is ever written here.
+   What was verified is a flat tint; what was not is hatched, with the same pattern everywhere. */
+
+/* 1. Colours */
+:root{color-scheme:light dark;
+--papier:#FFFFFF;--releve:#DCEBEF;--encre:#12323C;--encre2:#46606A;--trait:#A9C3CB;
+--eleve:#A3195B;--moyen:#7A5000;--info:#1B5E86;
+--hachure:repeating-linear-gradient(135deg,var(--encre) 0 1.5px,transparent 1.5px 8px);
+--marge:max(1.25rem,calc((100% - 72rem)/2));--col:8.5rem}
+@media screen and (prefers-color-scheme:dark){:root{
+--papier:#0F252D;--releve:#2A4F5C;--encre:#E4EEF0;--encre2:#A9BFC6;--trait:#3F636F;
+--eleve:#FF9DC6;--moyen:#EDBE62;--info:#8FCBEF;
+--hachure:repeating-linear-gradient(135deg,#8FA9B1 0 1.5px,transparent 1.5px 8px)}}
+
+/* 2. Base */
+*,*::before{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--papier);color:var(--encre);font:1rem/1.55 "B612",Verdana,"DejaVu Sans",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3,h4,p,ul,ol,dl,dd{margin:0;padding:0}
+ul,ol{list-style:none}
+h1,h2,h3,h4{font-weight:700;text-wrap:balance}
+code{font:inherit}
+a{color:inherit;text-decoration-color:var(--encre2);text-underline-offset:.2em}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--info);outline-offset:3px}
+.saut{position:absolute;left:-99rem}.saut:focus{left:1rem;top:1rem;background:var(--papier);padding:.5rem}
+
+/* 3. Header */
+.entete{padding:3rem var(--marge) 2.25rem}
+h1{font-size:clamp(1.65rem,1.1rem + 2.1vw,2.6rem);line-height:1.18;letter-spacing:-.015em;max-width:24em}
+.faits{margin-top:1.25rem;color:var(--encre2);max-width:68ch}
+.etat{margin-top:1.25rem;max-width:68ch}
+.interrompu{display:grid;grid-template-columns:3rem 1fr;gap:1rem}
+.interrompu::before{content:"";background:var(--hachure);border:1px solid var(--encre)}
+
+/* 4. Summary: findings and what was not verified, side by side */
+.synthese{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);column-gap:3.5rem;padding-left:var(--marge)}
+.synthese h2{font-size:1.3rem;line-height:1.3;margin-bottom:1rem}
+.synthese .vide{max-width:44ch;margin-right:1.25rem}
+.constats-court li{display:grid;grid-template-columns:7.6rem 1fr;gap:.75rem;padding:.6rem 0;border-top:1px solid var(--trait)}
+.constats-court .nb{color:var(--encre2)}
+.niveau{font-weight:700;white-space:nowrap}
+.niveau::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.5em;border:2px solid;vertical-align:-.05em}
+.niveau-high{color:var(--eleve)}.niveau-high::before{background:currentColor;border-width:.4em}
+.niveau-medium{color:var(--moyen)}.niveau-medium::before{border-left-width:.4em}
+.niveau-info{color:var(--info)}
+.carte{position:relative;--nom:11rem}
+.carte::before{content:"";position:absolute;inset:0 0 0 var(--nom);background:var(--hachure);border-left:2px solid var(--encre)}
+.carte li{position:relative;display:grid;grid-template-columns:var(--nom) 1fr;min-height:3.1rem}
+.carte .nom{padding:.2rem .75rem .2rem 0;line-height:1.3;align-self:center;font-size:.9rem}
+.carte b{display:block}
+.carte .nom span{color:var(--encre2);font-size:.85rem}
+.carte i{display:block;margin-left:2px;width:calc((100% - 2px)*var(--ok)/var(--n));border-right:2px solid var(--encre);border-bottom:1px solid var(--papier);
+background:linear-gradient(to right,var(--papier) 1px,transparent 1px) 0 0/calc(100%/var(--ok)) 100%,var(--releve)}
+.carte i.plein{border-right:0}
+.carte i.dense{background:var(--releve)}
+.legende{margin:.8rem 1.25rem 0 0;font-size:.875rem;color:var(--encre2);max-width:62ch}
+.sommaire{padding:2.25rem var(--marge) 0}
+.sommaire ul{display:flex;flex-wrap:wrap;gap:.5rem 1.75rem}
+.sommaire a{display:inline-block;padding:.25rem 0}
+
+/* 5. Sections */
+.section{padding:4.5rem var(--marge) 0}
+.section>h2{font-size:1.75rem;line-height:1.25;letter-spacing:-.01em;margin-bottom:.6rem}
+.section>p{max-width:68ch;margin-bottom:1rem}
+
+/* 6. Finding: the top rule takes the colour of the level */
+.constat{display:grid;grid-template-columns:var(--col) minmax(0,1fr);gap:.7rem 1.5rem;margin-top:1.75rem;padding-top:1rem;border-top:3px solid var(--teinte)}
+.constat.n-high{--teinte:var(--eleve)}.constat.n-medium{--teinte:var(--moyen)}.constat.n-info{--teinte:var(--info)}
+.constat h3{font-size:1.25rem;line-height:1.35}
+.constat>.tete{padding-top:.25rem}
+.constat dl{display:contents}
+.constat dt{color:var(--encre2)}
+.constat dd{max-width:68ch}
+.constat dd.large{max-width:none}
+.constat dd.action strong{font-weight:700}
+.objet+.objet{margin-top:.9rem}
+.groupe{margin-top:.6rem}
+.groupe p{color:var(--encre2)}
+.lieux{columns:15rem auto;column-gap:1.75rem;font-size:.9rem;line-height:1.7}
+.lieux li{break-inside:avoid;padding-left:.9em;text-indent:-.9em}
+.confirmer{border-bottom:2px dashed var(--encre2)}
+
+/* 7. Post-quantum: ready, not ready, not known */
+.pq{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.75rem;margin-top:1.5rem}
+.pq .aplat{height:2.5rem;border:1px solid var(--encre);margin-bottom:.8rem}
+.pq .oui{background:var(--encre)}.pq .non{background:var(--releve)}.pq .inconnu{background:var(--hachure)}
+.pq h3{font-size:1.1rem;line-height:1.35;margin-bottom:.4rem}
+.pq .lieux{columns:auto;margin-top:.5rem}
+.pq p{font-size:.9rem;color:var(--encre2)}
+
+/* 8. Tables */
+.tableau{margin-top:2.25rem}
+.tableau h3,caption{text-align:left;font-weight:700;font-size:1.1rem;line-height:1.35;padding-bottom:.5rem}
+.tableau .vide{color:var(--encre2);max-width:68ch}
+table{width:100%;border-collapse:collapse;font-size:.9rem;line-height:1.5}
+/* Automatic layout, but no column so narrow that a date or a word breaks letter by letter */
+th,td{text-align:left;vertical-align:top;padding:.55rem 1rem .55rem .6rem;min-width:7.5rem}
+thead th{background:var(--releve)}
+tbody th{font-weight:700}
+tbody tr{border-bottom:1px solid var(--trait)}
+.lignes li+li{margin-top:.3rem}
+.trou{display:inline-block;width:1.6em;height:.85em;margin-right:.5em;border:1px solid var(--encre);background:var(--hachure);vertical-align:-.08em}
+
+/* 9. Not verified: the page enters the hatched area */
+.zone{position:relative;margin-top:4.5rem;padding-top:0}
+.zone::before{content:"";position:absolute;inset:0 auto 0 0;width:calc(var(--marge) - 1.25rem);min-width:.5rem;background:var(--hachure);border-right:2px solid var(--encre)}
+.zone table{margin-top:1rem}
+.origine{color:var(--encre2)}
+
+.methode dl{display:grid;grid-template-columns:11rem minmax(0,68ch);gap:1rem 1.5rem;margin-top:1.25rem}
+.methode dt{font-weight:700}
+.fin{padding:3rem var(--marge) 4rem;color:var(--encre2);font-size:.875rem}
+.fin p{max-width:80ch}
+
+/* 10. Narrow screens (never in print) */
+@media screen and (max-width:62rem){
+.synthese{grid-template-columns:minmax(0,1fr)}
+.constats-court{padding-right:1.25rem}
+.synthese>div+div{margin-top:2.75rem}}
+@media screen and (max-width:44rem){
+.entete{padding-top:1.75rem}
+.carte{--nom:9.75rem}
+.constats-court li{grid-template-columns:1fr;gap:.1rem}
+.constat,.methode dl{grid-template-columns:minmax(0,1fr);gap:.25rem}
+.constat dt{margin-top:.6rem}
+.methode dd+dt{margin-top:.9rem}
+.pq{grid-template-columns:minmax(0,1fr)}
+.interrompu{grid-template-columns:1rem 1fr}
+thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+table,caption,tbody,tr,tbody th,td{display:block;width:auto}
+tbody tr{padding:.7rem 0}
+tbody th,td{padding:.1rem 0;min-width:0}
+td::before{content:attr(data-c) " : ";color:var(--encre2)}
+.zone{padding-left:1.75rem}.zone::before{width:.75rem}}
+
+/* 11. A4 */
+@page{size:A4;margin:15mm 14mm 17mm;
+@bottom-left{content:"Cryptographie exposée, rapport cbom";font:8pt Verdana,sans-serif;color:#46606A}
+@bottom-right{content:counter(page) " / " counter(pages);font:8pt Verdana,sans-serif;color:#46606A}}
+@media print{
+:root{--marge:0rem;--col:27mm;color-scheme:light}
+*{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+body{font-size:9pt;line-height:1.45}
+.sommaire,.saut{display:none}
+a{color:inherit}
+.entete{padding:0 0 7mm}h1{font-size:20pt}
+.synthese{column-gap:8mm;break-inside:avoid}.synthese h2{font-size:12pt}
+.constats-court li{grid-template-columns:24mm 1fr;gap:2mm;padding:1.6mm 0}
+.carte{--nom:33mm}.carte li{min-height:9.5mm}.carte .nom,.carte .nom span,.legende{font-size:8pt}
+.legende{margin-right:0}
+.section{padding-top:9mm}.section>h2{font-size:15pt}
+h2,h3,caption{break-after:avoid}
+.constat{break-inside:avoid;margin-top:6mm;padding-top:3mm;gap:1.8mm 4mm}.constat h3{font-size:11.5pt}
+.lieux{columns:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:4mm;font-size:8pt;line-height:1.5}
+.pq{grid-template-columns:minmax(0,1fr);gap:5mm;margin-top:4mm}.pq>div{display:grid;grid-template-columns:var(--col) minmax(0,1fr);column-gap:4mm}.pq>div>*{grid-column:2}.pq>div>.aplat{grid-column:1;grid-row:1 / span 3}.pq p{font-size:8pt;line-height:1.5}.pq h3{font-size:10pt}.pq .aplat{height:6mm}
+.tableau{margin-top:6mm}.tableau h3,caption{font-size:10.5pt}
+table{font-size:8pt}
+thead{display:table-header-group}tr{break-inside:avoid}
+th,td{padding:1.4mm 2mm 1.4mm 1.5mm}
+.zone{margin-top:9mm;padding:0 0 0 8mm}.zone::before{width:4mm;min-width:0}
+.methode dl{grid-template-columns:33mm minmax(0,1fr);gap:2.5mm 4mm}
+.fin{padding:6mm 0 0;font-size:8pt}}

@@ -159,3 +159,30 @@ def test_place_not_confirmed_says_so():
 def test_template_never_marks_anything_safe():
     template = (STYLESHEET.parent / "report.html.j2").read_text()
     assert "safe" not in template and "Markup" not in template and "autoescape false" not in template
+
+
+def test_places_are_grouped_by_protocol_and_port_and_odd_targets_stay_whole():
+    from cbom.report.html import _services, _short
+    targets = ["tls://b.example.com:443", "smtp://mx.example.com:25", "tls://a.example.com:443", "dns://example.com",
+               "tls://[2001:db8::1]:8443", "weird"]
+    assert _services(targets) == [("TLS, port 443", ["b.example.com", "a.example.com"]),
+                                  ("TLS, port 8443", ["[2001:db8::1]"]),
+                                  ("SMTP avec STARTTLS, port 25", ["mx.example.com"]), ("DNS", ["example.com"]),
+                                  ("Autres cibles", ["weird"])]
+    assert [_short(t) for t in ("tls://a:443", "imap://m:993", "dns://d", "tls://nope")] == ["a:443", "m:993 (IMAP)",
+                                                                                            "d", "tls://nope"]
+
+
+def test_the_embedded_typeface_ships_with_its_licence():
+    fonts = (STYLESHEET.parent / "fonts.css").read_text()
+    assert len(FONT.findall(fonts)) == 2 and not re.search(r"\{[{%#]", fonts)
+    assert "SIL Open Font License" in (STYLESHEET.parent / "B612-OFL.txt").read_text()
+    html = render(report())
+    assert "B612-OFL.txt" in "".join(Page(html).text) and '"B612"' in html
+
+
+def test_the_unverified_section_is_hatched_only_when_something_is_unverified():
+    a = "tls://a.example.com:443"
+    clean = render(report(state=RunState(RunStatus.COMPLETE, 0)))
+    doubtful = render(report(undetermined(AssetKind.SERVICE, f"service:{a}", a, "test", "connection timed out", T0)))
+    assert 'class="section" id="non-verifie"' in clean and 'class="section zone" id="non-verifie"' in doubtful
