@@ -82,6 +82,8 @@ Chaque scan est un « run » enregistré dans le fichier SQLite.
 
 Les fichiers de sortie (cibles et CBOM) sont écrits à part puis renommés : jamais de fichier à moitié écrit. Si le fichier `--output` d'un scan existe déjà, il est supprimé au démarrage, une fois les vérifications passées et avant la première collecte : après un arrêt brutal, l'ancien CBOM ne peut pas être pris pour le nouveau. Donner un autre nom pour garder l'ancien.
 
+`--output` peut aussi désigner un flux (`/dev/stdout`, `/dev/fd/N`, un tube, un terminal) : le document y est écrit directement, sans fichier intermédiaire, et la ligne de résumé passe alors sur stderr, pour `scan`, `export` et `report`. Ainsi `cbom export --db client.sqlite --output /dev/stdout > cbom.json` donne un JSON sans rien d'autre.
+
 Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Si toutes les cibles étaient déjà terminées, rien ne manque : le run est `complete`, seul le code retour signale l'arrêt. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
 
 ### 4. Export sans rescanner

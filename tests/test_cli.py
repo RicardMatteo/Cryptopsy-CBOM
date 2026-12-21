@@ -599,3 +599,12 @@ def test_report_fails_like_export(tmp_path, leaf, capsys, command):
     assert main([command, "--db", str(db), "--output", str(db)]) == 2
     assert capsys.readouterr().err.endswith(" is also an input of the command\n")
     assert not out.exists()
+
+
+def test_scan_summary_goes_to_stderr_when_the_output_is_a_device(tmp_path, capsys):
+    targets = tmp_path / "targets.txt"
+    targets.write_text(f"scope localhost\ntls localhost:{free_port()}\n")
+    assert main(["scan", str(targets), "--db", str(tmp_path / "m.sqlite"), "--output", "/dev/null",
+                 "--interval", "0"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and "2 observations (1 undetermined) -> /dev/null" in captured.err

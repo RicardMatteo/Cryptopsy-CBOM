@@ -25,7 +25,7 @@ from cbom.export.cyclonedx import build_bom, to_json
 from cbom.net.crtsh import fetch_ct_names
 from cbom.net.dns import DnsPythonResolver
 from cbom.net.mtasts import fetch_mta_sts_policy
-from cbom.output import OutputError, output_error, path_error, remove_output, write_output
+from cbom.output import OutputError, is_special, output_error, path_error, remove_output, write_output
 from cbom.report.html import render
 from cbom.report.model import build_report
 from cbom.report.rules import Level
@@ -67,6 +67,11 @@ def _write_report(observations: Sequence[Observation], run: RunInfo, state: RunS
     unverified = sum(c.unverified for c in report.coverage)
     return (f"{len(report.findings)} findings ({counts[Level.HIGH]} high, {counts[Level.MEDIUM]} medium, "
             f"{counts[Level.INFO]} info), {unverified} not verified -> {output}")
+
+
+def _print_summary(summary: str, output: Path) -> None:
+    """On stdout, unless the document itself went there or to another stream: it must stay clean."""
+    print(summary, file=sys.stderr if is_special(output) else sys.stdout)
 
 
 def _gaps_text(undetermined: int, partial: int) -> str:
@@ -166,7 +171,7 @@ def _scan(args: argparse.Namespace) -> int:
                 summary = _write_cbom(store.observations(run.run_id), run, state, args.output)
     finally:
         store.close()
-    print(summary)
+    _print_summary(summary, args.output)
     return code
 
 
@@ -211,7 +216,7 @@ def _from_stored_run(args: argparse.Namespace,
         print(f"warning: run {run.run_id} is incomplete: {_targets_done(state)}", file=sys.stderr)
     elif state.status is RunStatus.UNKNOWN:
         print(f"warning: run {run.run_id} has no completion record: targets may be missing", file=sys.stderr)
-    print(write(observations, run, state, args.output))
+    _print_summary(write(observations, run, state, args.output), args.output)
     return 0
 
 

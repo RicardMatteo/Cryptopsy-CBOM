@@ -23,7 +23,7 @@ def _descriptor(path: Path) -> Path | None:
         path = path.parent / path.readlink()
 
 
-def _is_special(path: Path) -> bool:
+def is_special(path: Path) -> bool:
     """A device, a pipe or an open file (/dev/stdout): written to directly, never replaced, removed or truncated."""
     return path.exists() and (not path.is_file() or _descriptor(path) is not None)
 
@@ -55,7 +55,7 @@ def output_error(path: Path, *inputs: Path) -> str | None:
         return f"error: output {path} is also an input of the command"
     if path.resolve() in [Path(f"{p.resolve()}{suffix}") for p in inputs for suffix in _SQLITE_SUFFIXES]:
         return f"error: output {path} is reserved for the database"
-    if not _is_special(path) and not os.access(path.resolve().parent, os.W_OK | os.X_OK):
+    if not is_special(path) and not os.access(path.resolve().parent, os.W_OK | os.X_OK):
         return f"error: output directory {path.resolve().parent} is not writable"
     return None
 
@@ -63,7 +63,7 @@ def output_error(path: Path, *inputs: Path) -> str | None:
 def write_output(path: Path, text: str) -> None:
     """Write beside the destination, then rename: a reader finds the old file or the whole new one."""
     try:
-        if _is_special(path):
+        if is_special(path):
             _write_special(path, text)
         else:
             _replace(path.resolve(), text)  # through a symbolic link, replace the file and not the link
@@ -90,7 +90,7 @@ def _replace(path: Path, text: str) -> None:
 
 def remove_output(path: Path) -> None:
     try:
-        if not _is_special(path):
+        if not is_special(path):
             path.resolve().unlink(missing_ok=True)
     except OSError as err:
         raise OutputError(f"cannot remove {path}: {err}") from err
