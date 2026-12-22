@@ -265,10 +265,102 @@ def _dane(obs: Observation) -> list[Component]:
     return [comp]
 
 
+_SSH_AEAD = {"chacha20-poly1305@openssh.com", "aes128-gcm@openssh.com", "aes256-gcm@openssh.com",
+             "AEAD_AES_128_GCM", "AEAD_AES_256_GCM"}
+_SSH_KEXINIT_ROLES = (("kex", "kex"), ("host_key", "host-key"), ("ciphers_c2s", "cipher"),
+                      ("ciphers_s2c", "cipher"), ("macs_c2s", "mac"), ("macs_s2c", "mac"))
+
+
+def _ssh_server(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    kexinit = attrs.get("kexinit", {})
+    pseudo = set(attrs.get("extensions", []))
+    prefix = obs.key.removeprefix("ssh-server:")
+    names = {name for list_name, role in _SSH_KEXINIT_ROLES for name in kexinit.get(list_name, [])
+             if not (role == "kex" and name in pseudo)}
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"SSH {attrs['endpoint']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(
+                type=ProtocolPropertiesType.SSH, version=attrs["protocol_version"],
+                crypto_refs=[BomRef(f"ssh-alg:{prefix}:{name}") for name in sorted(names)])))
+    for prop, value in (("software", attrs.get("software")), ("banner", attrs.get("banner")),
+                        ("address", attrs.get("address"))):
+        if value:
+            comp.properties.add(_prop(f"ssh:{prop}", value))
+    compression = dict.fromkeys(kexinit.get("compression_c2s", []) + kexinit.get("compression_s2c", []))
+    for name in compression:
+        comp.properties.add(_prop("ssh:compression", name))
+    for name in attrs.get("extensions", []):
+        comp.properties.add(_prop("ssh:extension", name))
+    return [comp]
+
+
+def _ssh_primitive(attrs: dict) -> CryptoPrimitive:
+    roles, name = attrs["roles"], attrs["name"]
+    if "kex" in roles:
+        return CryptoPrimitive.KEM if attrs.get("pqc") == "hybrid" else CryptoPrimitive.KEY_AGREE
+    if "host-key" in roles:
+        return CryptoPrimitive.SIGNATURE
+    if "cipher" in roles:
+        if name in _SSH_AEAD:
+            return CryptoPrimitive.AE
+        if name.startswith("arcfour"):
+            return CryptoPrimitive.STREAM_CIPHER
+        return CryptoPrimitive.OTHER if name == "none" else CryptoPrimitive.BLOCK_CIPHER
+    return CryptoPrimitive.MAC
+
+
+def _ssh_algorithm(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=attrs["name"], bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.ALGORITHM,
+            algorithm_properties=AlgorithmProperties(primitive=_ssh_primitive(attrs))))
+    for role in attrs["roles"]:
+        comp.properties.add(_prop("ssh:role", role))
+    for direction in attrs.get("directions", []):
+        comp.properties.add(_prop("ssh:direction", direction))
+    if "pqc" in attrs:
+        comp.properties.add(_prop("pqc", attrs["pqc"]))
+    return [comp]
+
+
+def _ssh_host_key(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    detail = attrs.get("size") if attrs.get("size") is not None else attrs.get("curve")
+    label = f"{attrs['algorithm']}-{detail}" if detail is not None else attrs["algorithm"]
+    algorithm_ref = obs.key.replace("ssh-hostkey:", "ssh-alg:", 1)
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"{label} ({attrs['fingerprint_sha256']})", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+            related_crypto_material_properties=RelatedCryptoMaterialProperties(
+                type=RelatedCryptoMaterialType.PUBLIC_KEY, size=attrs.get("size"),
+                algorithm_ref=BomRef(algorithm_ref))))
+    comp.properties.add(_prop("ssh:fingerprint_sha256", attrs["fingerprint_sha256"]))
+    comp.properties.add(_prop("key:algorithm", attrs["algorithm"]))
+    if attrs.get("curve") is not None:
+        comp.properties.add(_prop("ssh:curve", attrs["curve"]))
+    for name, value in (attrs.get("certificate") or {}).items():
+        if isinstance(value, list):
+            for item in value:
+                comp.properties.add(_prop(f"ssh:cert:{name.removesuffix('s')}", str(item)))
+        elif isinstance(value, dict):
+            continue
+        elif value is not None:
+            comp.properties.add(_prop(f"ssh:cert:{name}", str(value)))
+    return [comp]
+
+
 _UNDETERMINED_ASSET: dict[AssetKind, CryptoAssetType] = {
     AssetKind.CERTIFICATE: CryptoAssetType.CERTIFICATE,
     AssetKind.TLS_GROUP: CryptoAssetType.ALGORITHM,
     AssetKind.DKIM_KEY: CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+    AssetKind.SSH_ALGORITHM: CryptoAssetType.ALGORITHM,
+    AssetKind.SSH_HOST_KEY: CryptoAssetType.RELATED_CRYPTO_MATERIAL,
 }
 
 
@@ -313,6 +405,9 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.DNSSEC_KEY: _dnssec_key,
     AssetKind.DKIM_KEY: _dkim_key,
     AssetKind.DANE: _dane,
+    AssetKind.SSH_SERVER: _ssh_server,
+    AssetKind.SSH_ALGORITHM: _ssh_algorithm,
+    AssetKind.SSH_HOST_KEY: _ssh_host_key,
 }
 
 
