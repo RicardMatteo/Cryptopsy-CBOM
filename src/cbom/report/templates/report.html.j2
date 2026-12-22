@@ -112,7 +112,7 @@
 <section class="section" id="post-quantique">
 <h2>Préparation post-quantique</h2>
 {% set pqc_total = r.pqc.hybrid | length + r.pqc.none | length + r.pqc.unknown | length %}
-<p>Un échange de clés hybride associe une méthode actuelle et une méthode conçue pour résister à un ordinateur quantique.{% if pqc_total %} Voici où en {{ "est votre service" if pqc_total == 1 else "sont vos " ~ pqc_total ~ " services" }}.{% else %} Ce scan ne comprend aucun service TLS.{% endif %}</p>
+<p>Un échange de clés hybride associe une méthode actuelle et une méthode conçue pour résister à un ordinateur quantique.{% if pqc_total %} Voici où en {{ "est votre service" if pqc_total == 1 else "sont vos " ~ pqc_total ~ " services" }}.{% else %} Ce scan ne comprend aucun service TLS ou SSH.{% endif %}</p>
 {% if pqc_total %}
 <div class="pq">
 {% for services_, singular, plural, note, kind in [

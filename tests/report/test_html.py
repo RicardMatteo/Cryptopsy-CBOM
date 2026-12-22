@@ -269,3 +269,42 @@ def test_inventory_names_places_in_the_short_form():
     html = render(report(*(obs(AssetKind.TLS_GROUP, "tls-group:X25519", t, group="X25519", pqc="none")
                            for t in (a, mx, "tls://odd, name:1"))))
     assert "<td data-c=\"Vu sur\">mx.example.com:25 (SMTP), a.example.com:443, tls://odd, name:1</td>" in html
+
+
+def test_hostile_banner_escaped():
+    target = "ssh://s.example.com:22"
+    html = render(report(
+        obs(AssetKind.SSH_SERVER, "ssh-server:s.example.com:22", target, banner=f"SSH-2.0-{EVIL}",
+            protocol_version="2.0", software=EVIL, comments=EVIL, address="192.0.2.7"),
+        obs(AssetKind.SSH_ALGORITHM, f"ssh-alg:s.example.com:22:{EVIL}", target, name=EVIL, roles=["kex"],
+            pqc="unknown"),
+        obs(AssetKind.SSH_HOST_KEY, "ssh-hostkey:s.example.com:22:x", target, type=EVIL, announced=[EVIL],
+            algorithm=EVIL, fingerprint_sha256=EVIL),
+        undetermined(AssetKind.SSH_HOST_KEY, "ssh-hostkey:s.example.com:22:y", target, "ssh",
+                     f"host key not retrieved: server disconnected: {EVIL}", T0)))
+    page = Page(html)
+    assert not {"script", "img"} & set(page.tags)
+    assert not [a for a in page.attributes if a[1].startswith("on")]
+    text = "".join(page.text)
+    assert text.count("<script>alert(1)</script>") >= 4 and "&lt;script&gt;" in html
+    assert "\u202e" not in text and "\\u202e" in text and "49" not in text
+    assert external(html) == []
+
+
+def test_short_ssh():
+    from cbom.report.html import _short
+    assert _short("ssh://h:22") == "h:22 (SSH)"
+    assert _short("ssh://bastion.example.com:2222") == "bastion.example.com:2222 (SSH)"
+
+
+def test_ssh_services_are_grouped_and_named():
+    target = "ssh://s.example.com:22"
+    html = render(report(undetermined(AssetKind.SERVICE, f"service:{target}", target, "ssh",
+                                      "ssh connection failed: timed out (tried 192.0.2.1)", T0)))
+    assert "SSH, port 22, 1 cible" in "".join(Page(html).text)
+    assert "Service SSH" in html
+
+
+def test_pq_section_names_tls_and_ssh_when_empty():
+    html = render(report(state=RunState(RunStatus.COMPLETE, 0)))
+    assert "Ce scan ne comprend aucun service TLS ou SSH." in html

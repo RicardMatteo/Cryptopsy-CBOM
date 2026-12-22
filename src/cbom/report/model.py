@@ -18,12 +18,13 @@ UNCHECKED = "non vérifié"
 NOT_RECORDED = "non enregistré"  # the attribute is missing from the stored row
 NOT_APPLICABLE = "sans objet"
 _TLS_KINDS = ("tls", "smtp", "imap")
-_TARGET_KINDS = {**dict.fromkeys(_TLS_KINDS, True), "dns": False}  # kind -> takes a port
+_PQC_KINDS = (*_TLS_KINDS, "ssh")  # the services the post-quantum section speaks of
+_TARGET_KINDS = {**dict.fromkeys(_PQC_KINDS, True), "dns": False}  # kind -> takes a port
 
 
 @dataclass(frozen=True)
 class Pqc:
-    """Every TLS target in exactly one list."""
+    """Every TLS and SSH target in exactly one list, both kinds merged."""
     hybrid: tuple[str, ...]
     none: tuple[str, ...]
     unknown: tuple[str, ...]
@@ -238,8 +239,48 @@ def _mta_sts(observations):
         yield "TLS-RPT", _domain(o), _state(o), NOT_APPLICABLE, NOT_APPLICABLE, _records(o)
 
 
+_SSH_ROLES = {"kex": "échange de clés", "host-key": "clé d'hôte", "cipher": "chiffrement", "mac": "MAC"}
+
+
+def _ssh_servers(observations):
+    for o, target in _merged(_of_kind(observations, AssetKind.SSH_SERVER), lambda o: f"{o.target} {o.key}"):
+        attrs = o.attributes
+        software = " ".join(filter(None, (text(attrs, "software"), text(attrs, "comments"))))
+        yield target, _text(attrs.get("protocol_version")), _text(software), _text(attrs.get("address"))
+
+
+def _ssh_algorithm(o: Observation) -> tuple[str, str, str]:
+    """(name, roles, post-quantum): what one row shows, the same on every server that offers it."""
+    attrs = o.attributes
+    roles = texts(attrs, "roles")
+    order = list(_SSH_ROLES)
+    ordered = sorted(set(roles or ()), key=lambda r: (order.index(r) if r in order else len(order), r))
+    shown = NOT_RECORDED if roles is None else _text(", ".join(_SSH_ROLES.get(r, r) for r in ordered))
+    pqc = text(attrs, "pqc")
+    if roles is not None and "kex" not in roles:
+        quantum = NOT_APPLICABLE
+    else:
+        quantum = UNCHECKED if pqc == "unknown" else _text(_PQC.get(pqc, pqc))
+    return _text(attrs.get("name")), shown, quantum
+
+
+def _ssh_algorithms(observations):
+    for o, seen in _merged(_of_kind(observations, AssetKind.SSH_ALGORITHM), lambda o: repr(_ssh_algorithm(o))):
+        yield *_ssh_algorithm(o), seen
+
+
+def _ssh_keys(observations):
+    """One row per host key: a server and its twin often share one."""
+    keys = _of_kind(observations, AssetKind.SSH_HOST_KEY)
+    for o, seen in _merged(keys, lambda o: text(o.attributes, "fingerprint_sha256") or f"{o.target} {o.key}"):
+        attrs = o.attributes
+        announced = texts(attrs, "announced") or ((text(attrs, "type"),) if text(attrs, "type") else ())
+        yield (_text(", ".join(announced)), _key_type(attrs), _text(attrs.get("fingerprint_sha256")), seen)
+
+
 # id, title, columns, rows, sentence when empty, beginnings of the controls that feed the table, target kinds
 _SERVICE = "Service TLS"
+_SSH_SERVICE = "Service SSH"
 _ANY = "Contrôle interrompu"
 _TABLES: tuple[tuple[str, str, tuple[str, ...], Rows, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("certificats", "Certificats", ("Nom", "Émetteur", "Expire le", "Clé", "Signature", "Vu sur"), _certificates,
@@ -250,6 +291,12 @@ _TABLES: tuple[tuple[str, str, tuple[str, ...], Rows, str, tuple[str, ...], tupl
      "Aucune version de TLS n'a été observée.", (_SERVICE, "Version", "TLS ", "SSL "), _TLS_KINDS),
     ("groupes", "Groupes d'échange de clés", ("Groupe", "Type", "Post-quantique", "Vu sur"), _groups,
      "Aucun groupe d'échange de clés n'a été observé.", (_SERVICE, "Échange de clés"), _TLS_KINDS),
+    ("ssh-serveurs", "Serveurs SSH", ("Service", "Version", "Logiciel", "Adresse testée"), _ssh_servers,
+     "Aucun serveur SSH n'a été observé.", (_SSH_SERVICE, "Version SSH"), ("ssh",)),
+    ("ssh-algorithmes", "Algorithmes SSH", ("Algorithme", "Rôles", "Post-quantique", "Vu sur"), _ssh_algorithms,
+     "Aucun algorithme SSH n'a été observé.", (_SSH_SERVICE, "Algorithmes SSH"), ("ssh",)),
+    ("ssh-cles", "Clés d'hôte SSH", ("Type", "Clé", "Empreinte SHA-256", "Vu sur"), _ssh_keys,
+     "Aucune clé d'hôte SSH n'a été observée.", (_SSH_SERVICE, "Clé d'hôte SSH"), ("ssh",)),
     ("dnssec", "DNSSEC", ("Domaine", "DNSSEC", "DS chez le parent", "Clés publiées"), _dnssec,
      "Aucune information DNSSEC n'a été observée.", ("DNSSEC",), ("dns",)),
     ("dkim", "DKIM", ("Domaine", "Sélecteur", "Clé", "État"), _dkim,
@@ -310,18 +357,24 @@ def _declared(targets_text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 def _not_finished(target: str, run: RunInfo) -> Iterator[Observation]:
     """What an unprocessed target leaves unknown, so that no rule takes it for an absence."""
     kind, _, host = target.partition("://")
-    unknown = ((AssetKind.MAIL_POLICY, f"dmarc:{host}"),) if kind == "dns" else (
-        (AssetKind.SERVICE, f"service:{target}"), (AssetKind.TLS_GROUP, f"tls-group:unknown:{target}"))
+    if kind == "dns":
+        unknown = ((AssetKind.MAIL_POLICY, f"dmarc:{host}"),)
+    elif kind == "ssh":
+        unknown = ((AssetKind.SERVICE, f"service:{target}"), (AssetKind.SSH_ALGORITHM, f"ssh-alg:{host}:unknown"))
+    else:
+        unknown = ((AssetKind.SERVICE, f"service:{target}"), (AssetKind.TLS_GROUP, f"tls-group:unknown:{target}"))
     for asset, key in unknown:
         yield undetermined(asset, key, target, "report", "target not finished", run.started_at)
 
 
 def _pqc(observations: Sequence[Observation], findings: Sequence[Finding], targets: Iterable[str]) -> Pqc:
-    tls = {t for t in targets if _kind(t) in _TLS_KINDS}
-    hybrid = tls & {o.target for o in _of_kind(observations, AssetKind.TLS_GROUP)
-                    if text(o.attributes, "pqc") in ("hybrid", "pure")}
-    none = tls & {p.target for f in findings if f.rule.id == "pqc-none" for p in f.places}
-    return Pqc(*(tuple(sorted(group)) for group in (hybrid, none, tls - hybrid - none)))
+    services = {t for t in targets if _kind(t) in _PQC_KINDS}
+    hybrid = services & ({o.target for o in _of_kind(observations, AssetKind.TLS_GROUP)
+                          if text(o.attributes, "pqc") in ("hybrid", "pure")}
+                         | {o.target for o in _of_kind(observations, AssetKind.SSH_ALGORITHM)
+                            if text(o.attributes, "pqc") == "hybrid"})
+    none = services & {p.target for f in findings if f.rule.id == "pqc-none" for p in f.places}
+    return Pqc(*(tuple(sorted(group)) for group in (hybrid, none, services - hybrid - none)))
 
 
 def _count(number: int, singular: str, plural: str) -> str:
@@ -358,21 +411,32 @@ def _unexplained(observations: Sequence[Observation], targets: Iterable[str],
         yield Gap(target, control, "Aucun résultat exploitable n'est enregistré pour ce contrôle.", "", False)
 
 
-_METHOD = (
-    ("Ce que l'outil regarde",
-     "Pour chaque service déclaré (TLS direct, SMTP et IMAP avec STARTTLS) : les certificats présentés, les versions "
-     "de TLS et les suites acceptées, les groupes d'échange de clés et l'enregistrement DANE. Pour chaque domaine "
-     "déclaré : DNSSEC, DKIM, SPF, DMARC, MTA-STS et TLS-RPT. Seules les cibles approuvées avant le scan sont "
-     "contactées."),
-    ("Ce que l'outil ne regarde pas",
-     "SSH, les applications mobiles, le JavaScript des sites et le réseau interne ne sont pas couverts. Chaque service "
-     "est inventorié sur une seule de ses adresses. Les clés DKIM ne sont cherchées que sous des noms de sélecteurs "
-     "courants : d'autres peuvent exister."),
+_LOOKS = ("Pour chaque service déclaré (TLS direct, SMTP et IMAP avec STARTTLS) : les certificats présentés, les "
+          "versions de TLS et les suites acceptées, les groupes d'échange de clés et l'enregistrement DANE. Pour "
+          "chaque domaine déclaré : DNSSEC, DKIM, SPF, DMARC, MTA-STS et TLS-RPT. Seules les cibles approuvées avant "
+          "le scan sont contactées.")
+_LOOKS_SSH = ("Pour chaque serveur SSH déclaré : la version du protocole, les algorithmes proposés (échange de clés, "
+              "clés d'hôte, chiffrements, MAC) et les clés d'hôte, sans jamais s'authentifier.")
+_NOT_COVERED = ("SSH (aucune cible SSH déclarée), les applications mobiles, le JavaScript des sites et le réseau "
+                "interne ne sont pas couverts.")
+_NOT_COVERED_SSH = ("Les applications mobiles, le JavaScript des sites et le réseau interne ne sont pas couverts, ni "
+                    "l'authentification et la configuration interne des serveurs SSH, ni les ports non déclarés.")
+_NOT_LOOKED = (" Chaque service est inventorié sur une seule de ses adresses. Les clés DKIM ne sont cherchées que sous "
+               "des noms de sélecteurs courants : d'autres peuvent exister.")
+_CONFIDENCE = (
     ("Comment lire la confiance",
      "Un élément confirmé a été observé directement pendant le scan. Un élément à confirmer repose sur un indice plus "
      "faible : vérifiez-le avant d'agir. Ce qui n'a pas pu être contrôlé ne donne jamais lieu à un constat et figure "
      "dans « Non vérifié », avec la raison. Les résultats décrivent l'état à la date du scan."),
 )
+
+
+def _method(targets: Iterable[str]) -> tuple[tuple[str, str], ...]:
+    """What the tool looks at, and does not, for the kinds of targets of this run."""
+    ssh = any(_kind(t) == "ssh" for t in targets)
+    return (("Ce que l'outil regarde", f"{_LOOKS} {_LOOKS_SSH}" if ssh else _LOOKS),
+            ("Ce que l'outil ne regarde pas", (_NOT_COVERED_SSH if ssh else _NOT_COVERED) + _NOT_LOOKED),
+            *_CONFIDENCE)
 
 
 def build_report(observations: Sequence[Observation], run: RunInfo, state: RunState) -> Report:
@@ -393,4 +457,4 @@ def build_report(observations: Sequence[Observation], run: RunInfo, state: RunSt
         findings=findings, counts=tuple((level, sum(f.rule.level is level for f in findings)) for level in Level),
         pqc=_pqc(observations, findings, targets), coverage=coverage,
         inventory=_inventory(observations, gaps), gaps=gaps,
-        method=_METHOD)
+        method=_method(targets))

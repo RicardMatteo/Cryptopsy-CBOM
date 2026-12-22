@@ -139,3 +139,59 @@ def test_older_rows_failure_in_values_is_unverified(older, control):
 ])
 def test_a_row_without_its_proof_is_unverified(poor, control):
     assert unverified([*service(), *domain(), poor]) == {control}
+
+
+S = "ssh://s.example.com:22"
+SSH_CONTROLS = ("Version SSH", "Algorithmes SSH", "Clés d'hôte SSH")
+
+
+def ssh_ok(target=S):
+    return [obs(AssetKind.SSH_SERVER, target, protocol_version="2.0", banner="SSH-2.0-OpenSSH_9.9"),
+            make_observation(kind=AssetKind.SSH_ALGORITHM, key="ssh-alg:s.example.com:22:curve25519-sha256",
+                             target=target, attributes={"name": "curve25519-sha256", "roles": ["kex"],
+                                                        "pqc": "none"}),
+            make_observation(kind=AssetKind.SSH_HOST_KEY, key="ssh-hostkey:s.example.com:22:ssh-ed25519",
+                             target=target, attributes={"type": "ssh-ed25519", "algorithm": "Ed25519",
+                                                        "fingerprint_sha256": "SHA256:x"})]
+
+
+def test_ssh_target_fully_determined_is_verified():
+    assert coverage(ssh_ok()) == tuple(Coverage(c, 1, 0) for c in SSH_CONTROLS)
+
+
+def test_one_undetermined_host_key_type_leaves_host_keys_unverified():
+    rsa = gap(AssetKind.SSH_HOST_KEY, "ssh-hostkey:s.example.com:22:rsa-sha2-512", S, "ssh")
+    assert unverified([*ssh_ok(), rsa]) == {"Clés d'hôte SSH"}
+
+
+@pytest.mark.parametrize("failure", [
+    gap(AssetKind.SERVICE, f"service:{S}", S, "ssh"),
+    gap(AssetKind.COLLECTOR_ERROR, "collector-error:ssh:x", S, "ssh"),
+])
+def test_unreachable_ssh_service_leaves_every_ssh_control_unverified(failure):
+    assert coverage([failure]) == tuple(Coverage(c, 0, 1) for c in SSH_CONTROLS)
+    assert coverage([failure, *service()]) == (
+        *(Coverage(c, 1, 0) for c in ON_SERVICES), *(Coverage(c, 0, 1) for c in SSH_CONTROLS))
+
+
+@pytest.mark.parametrize("truncated, controls", [
+    ("ciphers_c2s", {"Algorithmes SSH"}),
+    ("host_key", {"Algorithmes SSH", "Clés d'hôte SSH"}),
+])
+def test_a_truncated_list_leaves_algorithms_unverified_not_the_version(truncated, controls):
+    server, *rest = ssh_ok()
+    server = obs(AssetKind.SSH_SERVER, S, **server.attributes, truncated_lists=[truncated],
+                 gaps=[f"kexinit: {truncated} list truncated at 128 names"])
+    assert unverified([server, *rest]) == controls
+
+
+@pytest.mark.parametrize("kind, attributes, control", [
+    (AssetKind.SSH_SERVER, {"banner": "SSH-2.0-x"}, "Version SSH"),
+    (AssetKind.SSH_ALGORITHM, {"roles": ["kex"]}, "Algorithmes SSH"),
+    (AssetKind.SSH_ALGORITHM, {"name": "aes128-ctr"}, "Algorithmes SSH"),
+    (AssetKind.SSH_HOST_KEY, {"algorithm": "Ed25519"}, "Clés d'hôte SSH"),
+    (AssetKind.SSH_HOST_KEY, {"fingerprint_sha256": "SHA256:x"}, "Clés d'hôte SSH"),
+])
+def test_an_ssh_row_without_its_proof_is_unverified(kind, attributes, control):
+    rows = [o for o in ssh_ok() if o.kind is not kind]
+    assert unverified([*rows, obs(kind, S, **attributes)]) == {control}
