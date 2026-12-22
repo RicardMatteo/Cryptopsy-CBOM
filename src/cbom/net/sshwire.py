@@ -288,7 +288,7 @@ def _key_fields(r: _Reader, type_: str) -> tuple[str, int | None, str | None]:
         sk = type_.startswith("sk-")
         curve = r.string().decode("ascii", "replace")
         if curve not in _CURVES:
-            raise SshWireError(f"unsupported curve {escape(curve.encode())}")
+            raise SshWireError(f"unsupported curve {escape(curve.encode())[:MAX_NAME]}")
         point = r.string()
         if sk:
             r.string()

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from cbom.core.model import AssetKind, Confidence, Observation
 from cbom.report.rules import RULES, Rule
-from cbom.report.values import flag, mapping, mappings, number, text, texts
+from cbom.report.values import flag, mapping, mappings, number, partial_gaps, text, texts, truncated_list
 
 EXPIRY_NOTICE = timedelta(days=30)
 _SSL = ("SSLv2", "SSLv3")
@@ -285,7 +285,7 @@ def _sha1_kex(name: str) -> bool:
 
 
 def _ssh_dss(observations):
-    yield from _ssh_names("host-key", "Algorithmes de clé d'hôte SSH", lambda n: n == "ssh-dss")(observations)
+    yield from _ssh_names("host-key", "Algorithmes de clé d'hôte SSH", lambda n: n in ("ssh-dss", "ssh-dss-cert-v01@openssh.com"))(observations)
     for o in _known(observations, AssetKind.SSH_HOST_KEY):
         if text(o.attributes, "algorithm") == "DSA":
             size = number(o.attributes, "size")
@@ -312,6 +312,21 @@ def _tls_pqc_none(observations):
             yield _place("Échange de clés", f"groupes acceptés : {', '.join(names)}", *group)
 
 
+def _kex_list_truncated(o: Observation) -> bool:
+    if not o.determined:
+        return False
+    return "kex" in (texts(o.attributes, "truncated_lists") or ()) or any(
+        truncated_list(g) == "kex" for g in partial_gaps(o))
+
+
+def _damaged_kex_row(o: Observation) -> bool:
+    """A determined row whose name or roles cannot be read may be a key exchange method."""
+    if not o.determined:
+        return False
+    roles = texts(o.attributes, "roles")
+    return (text(o.attributes, "name") is None or roles is None) and (roles is None or "kex" in roles)
+
+
 def _ssh_pqc_none(observations):
     """Decided only when the KEXINIT was read and every algorithm of the endpoint was read too."""
     for group in _by_target([o for o in observations if o.kind in _SSH_KINDS]):
@@ -319,6 +334,10 @@ def _ssh_pqc_none(observations):
         if not any(o.determined and mapping(o.attributes, "kexinit") is not None for o in servers):
             continue
         if any(not o.determined for o in group if o.kind is AssetKind.SSH_ALGORITHM):
+            continue
+        if any(_kex_list_truncated(o) for o in servers):
+            continue  # the names after the cut were never read: a hybrid method may be among them
+        if any(_damaged_kex_row(o) for o in group if o.kind is AssetKind.SSH_ALGORITHM):
             continue
         kex = list(_ssh_algorithms(group, "kex"))
         if kex and all(text(o.attributes, "pqc") == "none" for o in kex):
@@ -349,7 +368,7 @@ CONDITIONS: dict[str, Condition] = {
     "ssh-dss": _ssh_dss,
     "ssh-cipher-cbc": _ssh_names("cipher", "Chiffrements SSH", lambda n: n in _CBC),
     "ssh-sha1-kex": _ssh_names("kex", "Échange de clés SSH", _sha1_kex),
-    "ssh-sha1-hostkey": _ssh_names("host-key", "Algorithmes de clé d'hôte SSH", lambda n: n == "ssh-rsa"),
+    "ssh-sha1-hostkey": _ssh_names("host-key", "Algorithmes de clé d'hôte SSH", lambda n: n in ("ssh-rsa", "ssh-rsa-cert-v01@openssh.com")),
     "ssh-mac-weak": _ssh_names("mac", "MAC SSH", lambda n: n.startswith(("hmac-md5", "umac-64"))),
     "ssh-mac-sha1": _ssh_names("mac", "MAC SSH", lambda n: n in _SHA1_MACS),
     "rsa-2030": _rsa(2048, 3071),

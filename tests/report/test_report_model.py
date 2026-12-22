@@ -248,7 +248,8 @@ def test_several_records_are_separate_lines_of_one_cell():
 
 
 @pytest.mark.parametrize("bad", ["tls a.example.com", "ssh a.example.com", "tls b.example.org:443",
-                                 "tls a.example.com:99999", "smtp a.example.com:25 extra", "scope"])
+                                 "tls a.example.com:99999", "smtp a.example.com:25 extra", "scope",
+                                 "ftp a.example.com:21"])
 def test_one_unreadable_target_line_keeps_the_others(bad):
     from cbom.report.model import _declared
     text = f"scope example.com\ntls a.example.com:443\n{bad}\ndns example.com  # domain\n"
@@ -465,3 +466,10 @@ def test_ssh_gaps_flag_only_the_ssh_tables(found, flagged):
 def test_a_gap_of_an_unknown_kind_of_target_still_flags_by_control():
     result = report(gap(AssetKind.PROTOCOL, "protocol:x:TLSv1.3", "odd://x"))
     assert "protocoles" in {t.id for t in result.inventory if "n'a pas abouti" in t.empty}
+
+
+def test_ssh_target_with_truncated_kex_list_is_pqc_unknown():
+    result = report(ssh_server(S1, truncated_lists=["kex"], gaps=["kexinit: kex list truncated at 128 names"]),
+                    *(ssh_alg(S1, f"classic-{i}-sha256", pqc="none") for i in range(128)))
+    assert result.pqc.unknown == (S1,) and result.pqc.none == ()
+    assert "pqc-none" not in {f.rule.id for f in result.findings}

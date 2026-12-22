@@ -121,7 +121,7 @@ RULES: tuple[Rule, ...] = (
          "Retirez ces méthodes de la directive KexAlgorithms et gardez des échanges en SHA-256 ou plus, "
          "par exemple curve25519-sha256.",
          (_rfc(9142, "§3.2.1 et §3.4"), _anssi_crypto("RègleHachage.1 et RègleHachage.2"))),
-    Rule("ssh-sha1-hostkey", Level.MEDIUM, "Clé d'hôte SSH signée avec SHA-1 (ssh-rsa)",
+    Rule("ssh-sha1-hostkey", Level.MEDIUM, "Signatures de clé d'hôte SSH en SHA-1 (ssh-rsa)",
          "Le serveur annonce l'algorithme ssh-rsa, dont les signatures utilisent SHA-1, et un client qui le propose "
          "l'obtient. SHA-1 est une fonction de hachage dépassée, à abandonner.",
          "Retirez ssh-rsa de la directive HostKeyAlgorithms et gardez rsa-sha2-256, rsa-sha2-512 ou ssh-ed25519.",
@@ -181,7 +181,7 @@ RULES: tuple[Rule, ...] = (
     Rule("pqc-none", Level.INFO, "Aucun échange de clés post-quantique",
          "Un attaquant peut enregistrer le trafic aujourd'hui et le déchiffrer plus tard avec un ordinateur "
          "quantique. Cela compte surtout pour les données qui doivent rester confidentielles longtemps.",
-         "Planifiez l'activation d'un échange de clés hybride, par exemple X25519MLKEM768, en commençant par "
+         "Planifiez l'activation d'un échange de clés hybride, par exemple X25519MLKEM768 en TLS, mlkem768x25519-sha256 ou sntrup761x25519-sha512 en SSH, en commençant par "
          "les services qui transportent les données les plus sensibles.",
          (_anssi_crypto("RecoSécuLongTerme"), _anssi_pq_ssh("§3.2.1 et §4"), _FIPS_203)),
 )

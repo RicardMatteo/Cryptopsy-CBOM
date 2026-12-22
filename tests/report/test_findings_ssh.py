@@ -70,6 +70,8 @@ GOOD_WITH_PQ = [server(), alg("mlkem768x25519-sha256", "kex", pqc="hybrid"), *GO
     ("ssh-sha1-kex", "diffie-hellman-group-exchange-sha1", "kex"),
     ("ssh-sha1-kex", "gss-group14-sha1-toWM5Slw5Ew8Mqkay+al2g==", "kex"),
     ("ssh-sha1-hostkey", "ssh-rsa", "host-key"),
+    ("ssh-sha1-hostkey", "ssh-rsa-cert-v01@openssh.com", "host-key"),
+    ("ssh-dss", "ssh-dss-cert-v01@openssh.com", "host-key"),
     ("ssh-mac-weak", "hmac-md5", "mac"),
     ("ssh-mac-weak", "hmac-md5-etm@openssh.com", "mac"),
     ("ssh-mac-weak", "umac-64@openssh.com", "mac"),
@@ -169,6 +171,32 @@ def test_pseudo_names_absent_still_allows_pqc_none():
 
 def test_unread_kexinit_never_pqc_none():
     assert "pqc-none" not in ids(server(kexinit=False), alg("curve25519-sha256", "kex"))
+
+
+def _truncated_server(**extra):
+    srv = server()
+    return obs(AssetKind.SSH_SERVER, srv.key, True, S, **{**srv.attributes, **extra})
+
+
+def test_truncated_kex_list_never_pqc_none():
+    classic = [alg(f"classic-{i}-sha256", "kex") for i in range(128)]
+    srv = _truncated_server(truncated_lists=["kex"], gaps=["kexinit: kex list truncated at 128 names"])
+    assert "pqc-none" not in ids(srv, *classic, *GOOD[2:])
+    only_listed = _truncated_server(truncated_lists=["kex"])
+    assert "pqc-none" not in ids(only_listed, *classic)
+    only_gap = _truncated_server(gaps=["kexinit: kex list truncated at 128 names"])
+    assert "pqc-none" not in ids(only_gap, *classic)
+
+
+def test_truncated_other_list_still_allows_pqc_none():
+    srv = _truncated_server(truncated_lists=["ciphers_c2s"], gaps=["kexinit: ciphers_c2s list truncated at 128 names"])
+    assert "pqc-none" in ids(srv, alg("curve25519-sha256", "kex"))
+
+
+def test_damaged_kex_row_never_pqc_none():
+    damaged = obs(AssetKind.SSH_ALGORITHM, f"ssh-alg:{S}:bad", True, S, name=3, roles=["kex"])
+    assert "pqc-none" not in ids(*GOOD, damaged)
+    assert "pqc-none" in ids(*GOOD)
 
 
 def test_no_kex_never_pqc_none():

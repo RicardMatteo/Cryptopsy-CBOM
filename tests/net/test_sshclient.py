@@ -354,7 +354,7 @@ def test_tarpit_ends():
     timeout_s = 0.5
     with serve_ssh([Script(b"x\r\n" * 100_000)]) as ssh:
         start = time.monotonic()
-        with pytest.raises(SshWireError):
+        with pytest.raises(SshWireError, match="no SSH identification string"):
             hello("127.0.0.1", ssh.port, timeout_s)
         assert time.monotonic() - start < 4 * timeout_s + 1
 

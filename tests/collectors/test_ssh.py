@@ -323,7 +323,7 @@ def test_host_key_connection_refused(addresses):
     transport = FakeTransport(keys={"ssh-ed25519": ConnectFailed("[Errno 111] Connection refused")})
     obs, _ = collect(transport)
     gap = by_key(obs)[f"ssh-hostkey:{EP}:ssh-ed25519"]
-    assert gap.attributes == {"reason": "host key not retrieved: connection refused",
+    assert gap.attributes == {"reason": "host key not retrieved: connection failed",
                               "detail": "[Errno 111] Connection refused"}
 
 

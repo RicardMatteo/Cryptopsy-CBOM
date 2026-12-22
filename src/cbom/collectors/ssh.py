@@ -312,7 +312,7 @@ class SshCollector:
                 key, kex_used = connections.attempt(lambda: self._transport.fetch_host_key(
                     address, target.port, announced[0], kexinit.kex, timeout_s))
             except ConnectFailed as exc:
-                observations.append(gap("connection refused", str(exc) or None))
+                observations.append(gap("connection failed", str(exc) or None))
                 continue
             except SshWireError as exc:
                 if exc.reason == _NO_COMMON_KEX:  # the same server lists: every other format fails alike

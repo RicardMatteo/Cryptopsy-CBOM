@@ -306,3 +306,10 @@ def test_host_key_malformed_never_raise_other():
                 parse_host_key(bytes(b))
             except SshWireError:
                 pass
+
+
+def test_unsupported_curve_reason_is_capped():
+    blob = _str(b"ecdsa-sha2-nistp256") + _str(b"\xff" * 500) + _str(b"\x04")
+    with pytest.raises(SshWireError) as exc:
+        parse_host_key(blob)
+    assert len(exc.value.reason) <= len("unsupported curve ") + sshwire.MAX_NAME
