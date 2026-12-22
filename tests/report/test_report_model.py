@@ -447,3 +447,21 @@ def test_ssh_tables_say_when_the_check_did_not_succeed():
                     gap(AssetKind.SSH_HOST_KEY, "ssh-hostkey:s1.example.com:22:ssh-rsa", S1, "host key not "
                         "retrieved: connection refused"))
     assert {t.id for t in result.inventory if "n'a pas abouti" in t.empty} == {"ssh-cles"}
+
+
+@pytest.mark.parametrize("found, flagged", [
+    ([obs(AssetKind.SSH_SERVER, "ssh-server:s1.example.com:22", S1)], {"ssh-serveurs", "ssh-algorithmes", "ssh-cles"}),
+    ([ssh_server(S1), ssh_alg(S1, "curve25519-sha256", pqc="none")], {"ssh-cles"}),
+    ([gap(AssetKind.SERVICE, f"service:{S1}", S1, "ssh connection failed: x")],
+     {"ssh-serveurs", "ssh-algorithmes", "ssh-cles"}),
+])
+def test_ssh_gaps_flag_only_the_ssh_tables(found, flagged):
+    """Review: "Version SSH" must not flag the TLS table "protocoles"; unverified host keys must flag "ssh-cles"."""
+    run = RunInfo("ab" * 16, T0, "scope example.com\nssh s1.example.com:22\n")
+    result = report(*found, run=run)
+    assert {t.id for t in result.inventory if "n'a pas abouti" in t.empty} == flagged
+
+
+def test_a_gap_of_an_unknown_kind_of_target_still_flags_by_control():
+    result = report(gap(AssetKind.PROTOCOL, "protocol:x:TLSv1.3", "odd://x"))
+    assert "protocoles" in {t.id for t in result.inventory if "n'a pas abouti" in t.empty}

@@ -296,7 +296,8 @@ _TABLES: tuple[tuple[str, str, tuple[str, ...], Rows, str, tuple[str, ...], tupl
     ("ssh-algorithmes", "Algorithmes SSH", ("Algorithme", "Rôles", "Post-quantique", "Vu sur"), _ssh_algorithms,
      "Aucun algorithme SSH n'a été observé.", (_SSH_SERVICE, "Algorithmes SSH"), ("ssh",)),
     ("ssh-cles", "Clés d'hôte SSH", ("Type", "Clé", "Empreinte SHA-256", "Vu sur"), _ssh_keys,
-     "Aucune clé d'hôte SSH n'a été observée.", (_SSH_SERVICE, "Clé d'hôte SSH"), ("ssh",)),
+     "Aucune clé d'hôte SSH n'a été observée.", (_SSH_SERVICE, "Clé d'hôte SSH", "Clés d'hôte SSH"),
+     ("ssh",)),
     ("dnssec", "DNSSEC", ("Domaine", "DNSSEC", "DS chez le parent", "Clés publiées"), _dnssec,
      "Aucune information DNSSEC n'a été observée.", ("DNSSEC",), ("dns",)),
     ("dkim", "DKIM", ("Domaine", "Sélecteur", "Clé", "État"), _dkim,
@@ -322,10 +323,13 @@ def _order(row: Row) -> tuple[tuple[str, ...], ...]:
 
 
 def _inventory(observations: Sequence[Observation], gaps: Sequence[Gap]) -> tuple[Table, ...]:
+    """A table says its check did not succeed everywhere when a gap of its own kind of target speaks of it; the
+    gap of a target whose kind the report does not know matches on its control alone."""
+    known = {kind for *_, kinds in _TABLES for kind in kinds}
     tables = []
     for table_id, title, columns, rows, empty, controls, kinds in _TABLES:
-        if any(_kind(g.target) in kinds if g.control in (WHOLE_TARGET, _ANY) else g.control.startswith(controls)
-               for g in gaps):
+        if any((_kind(g.target) in kinds or _kind(g.target) not in known)
+               and (g.control in (WHOLE_TARGET, _ANY) or g.control.startswith(controls)) for g in gaps):
             empty += " Ce contrôle n'a pas abouti partout : voir « Non vérifié »."
         tables.append(Table(table_id, title, columns, tuple(sorted(set(rows(observations)), key=_order)), empty))
     return tuple(tables)
