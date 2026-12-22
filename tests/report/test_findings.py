@@ -263,7 +263,7 @@ def test_order_independent_of_input():
 
 
 def test_every_rule_is_complete():
-    assert len({r.id for r in RULES}) == len(RULES) == 13
+    assert len({r.id for r in RULES}) == len(RULES) == 22
     levels = list(Level)
     assert [levels.index(r.level) for r in RULES] == sorted(levels.index(r.level) for r in RULES)
     for rule in RULES:

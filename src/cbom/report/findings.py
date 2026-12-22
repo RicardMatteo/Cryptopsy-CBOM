@@ -107,6 +107,9 @@ def _rsa_keys(observations: Sequence[Observation]) -> Iterator[tuple[Observation
         elif o.kind is AssetKind.DKIM_KEY:
             rsa, size = text(attrs, "algorithm") == "RSA", number(attrs, "size")
             subject = f"DKIM {text(attrs, 'selector') or '?'}._domainkey.{text(attrs, 'domain') or '?'}"
+        elif o.kind is AssetKind.SSH_HOST_KEY:
+            rsa, size = text(attrs, "algorithm") == "RSA", number(attrs, "size")
+            subject = f"clé d'hôte {text(attrs, 'type') or '?'}"
         elif o.kind is AssetKind.DNSSEC_KEY:
             rsa, size = number(attrs, "algorithm") in _DNSSEC_RSA, number(attrs, "size")
             tag = number(attrs, "key_tag")
@@ -234,6 +237,61 @@ def _dnssec_no_ds(observations):
             yield _place(text(o.attributes, "domain") or o.key, "clés publiées, aucun DS chez le parent", o)
 
 
+_SSH_KINDS = (AssetKind.SSH_SERVER, AssetKind.SSH_ALGORITHM, AssetKind.SSH_HOST_KEY)
+
+
+def _ssh_algorithms(observations: Sequence[Observation], role: str) -> Iterator[Observation]:
+    """Determined algorithm rows of one role; a damaged row has no name or roles and is skipped."""
+    for o in _known(observations, AssetKind.SSH_ALGORITHM):
+        if text(o.attributes, "name") is not None and role in (texts(o.attributes, "roles") or ()):
+            yield o
+
+
+def _ssh_names(role: str, subject: str, wanted: Callable[[str], bool]) -> Condition:
+    """One place per target, listing the announced names of `role` that `wanted` accepts."""
+    def condition(observations):
+        for group in _by_target(list(_ssh_algorithms(observations, role))):
+            seen = [o for o in group if wanted(text(o.attributes, "name"))]
+            if seen:
+                yield _place(subject, ", ".join(sorted(text(o.attributes, "name") for o in seen)), *seen)
+    return condition
+
+
+def _ssh_v1(observations):
+    for o in _known(observations, AssetKind.SSH_SERVER):
+        version = text(o.attributes, "protocol_version")
+        if version is not None and version.startswith("1."):
+            yield _place("Version SSH", f"protocole {version}", o)
+
+
+_GSS_GROUP1 = "gss-group1-sha1-"
+_WEAK_KEX = ("diffie-hellman-group1-sha1", "rsa1024-sha1")
+_SHA1_KEX = ("diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1")
+_WEAK_CIPHERS = ("3des-cbc", "blowfish-cbc", "cast128-cbc", "idea-cbc", "des-cbc", "none")
+_CBC = ("aes128-cbc", "aes192-cbc", "aes256-cbc", "rijndael-cbc@lysator.liu.se")
+_SHA1_MACS = ("hmac-sha1", "hmac-sha1-96", "hmac-sha1-etm@openssh.com", "hmac-sha1-96-etm@openssh.com")
+
+
+def _weak_kex(name: str) -> bool:
+    return name in _WEAK_KEX or name.startswith(_GSS_GROUP1)
+
+
+def _sha1_kex(name: str) -> bool:
+    """SHA-1 key exchanges not already judged as too weak (group1, rsa1024)."""
+    if _weak_kex(name):
+        return False
+    return name in _SHA1_KEX or (name.startswith("gss-") and "-sha1-" in name)
+
+
+def _ssh_dss(observations):
+    yield from _ssh_names("host-key", "Algorithmes de clé d'hôte SSH", lambda n: n == "ssh-dss")(observations)
+    for o in _known(observations, AssetKind.SSH_HOST_KEY):
+        if text(o.attributes, "algorithm") == "DSA":
+            size = number(o.attributes, "size")
+            detail = "DSA" if size is None else f"DSA {size} bits"
+            yield _place(f"clé d'hôte {text(o.attributes, 'type') or '?'}", detail, o)
+
+
 def _tls_no_13(observations):
     for group in _by_target(observations):
         if any(not o.determined and (o.kind is AssetKind.SERVICE
@@ -246,11 +304,30 @@ def _tls_no_13(observations):
             yield _place("TLS", f"versions acceptées : {', '.join(older)}", *protocols)
 
 
-def _pqc_none(observations):
+def _tls_pqc_none(observations):
     for group in _by_target([o for o in observations if o.kind is AssetKind.TLS_GROUP]):
         if all(o.determined and text(o.attributes, "pqc") == "none" for o in group):
             names = sorted({text(o.attributes, "group") or o.key for o in group})
             yield _place("Échange de clés", f"groupes acceptés : {', '.join(names)}", *group)
+
+
+def _ssh_pqc_none(observations):
+    """Decided only when the KEXINIT was read and every algorithm of the endpoint was read too."""
+    for group in _by_target([o for o in observations if o.kind in _SSH_KINDS]):
+        servers = [o for o in group if o.kind is AssetKind.SSH_SERVER]
+        if not any(o.determined and mapping(o.attributes, "kexinit") is not None for o in servers):
+            continue
+        if any(not o.determined for o in group if o.kind is AssetKind.SSH_ALGORITHM):
+            continue
+        kex = list(_ssh_algorithms(group, "kex"))
+        if kex and all(text(o.attributes, "pqc") == "none" for o in kex):
+            names = sorted({text(o.attributes, "name") or o.key for o in kex})
+            yield _place("Échange de clés SSH", ", ".join(names), *kex)
+
+
+def _pqc_none(observations):
+    yield from _tls_pqc_none(observations)
+    yield from _ssh_pqc_none(observations)
 
 
 CONDITIONS: dict[str, Condition] = {
@@ -264,6 +341,16 @@ CONDITIONS: dict[str, Condition] = {
     "dmarc-weak": _dmarc_weak,
     "tlsa-unsigned": _tlsa_unsigned,
     "dnssec-no-ds": _dnssec_no_ds,
+    "ssh-v1": _ssh_v1,
+    "ssh-kex-weak": _ssh_names("kex", "Échange de clés SSH", _weak_kex),
+    "ssh-cipher-weak": _ssh_names("cipher", "Chiffrements SSH",
+                                  lambda n: n.startswith("arcfour") or n in _WEAK_CIPHERS),
+    "ssh-dss": _ssh_dss,
+    "ssh-cipher-cbc": _ssh_names("cipher", "Chiffrements SSH", lambda n: n in _CBC),
+    "ssh-sha1-kex": _ssh_names("kex", "Échange de clés SSH", _sha1_kex),
+    "ssh-sha1-hostkey": _ssh_names("host-key", "Algorithmes de clé d'hôte SSH", lambda n: n == "ssh-rsa"),
+    "ssh-mac-weak": _ssh_names("mac", "MAC SSH", lambda n: n.startswith(("hmac-md5", "umac-64"))),
+    "ssh-mac-sha1": _ssh_names("mac", "MAC SSH", lambda n: n in _SHA1_MACS),
     "rsa-2030": _rsa(2048, 3071),
     "tls-no-13": _tls_no_13,
     "pqc-none": _pqc_none,

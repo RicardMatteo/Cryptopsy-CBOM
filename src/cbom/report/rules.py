@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-RULES_VERSION = "2026-12-20"
+RULES_VERSION = "2026-12-21"
 
 
 class Level(StrEnum):
@@ -40,6 +40,16 @@ def _anssi_crypto(reference: str) -> Source:
                   "https://messervices.cyber.gouv.fr/documents-guides/anssi-guide-mecanismes-crypto-3.00.pdf")
 
 
+def _anssi_ssh(reference: str) -> Source:
+    return Source("ANSSI DAT-NT-007, Recommandations pour un usage sécurisé d'(Open)SSH, v1.3 (17/08/2015)",
+                  reference, "https://messervices.cyber.gouv.fr/documents-guides/NT_OpenSSH.pdf")
+
+
+def _anssi_pq_ssh(reference: str) -> Source:
+    return Source("ANSSI-FT-116, Transition post-quantique de SSHv2, v1.0 (02/02/2026)", reference,
+                  "https://messervices.cyber.gouv.fr/documents-guides/transition_post_quantique_ssh_v2.pdf")
+
+
 def _rfc(number: int, reference: str) -> Source:
     return Source(f"RFC {number}", reference, f"https://www.rfc-editor.org/rfc/rfc{number}")
 
@@ -65,7 +75,29 @@ RULES: tuple[Rule, ...] = (
          "le service, signer des courriels en votre nom ou falsifier des réponses DNS, selon l'usage de la clé.",
          "Remplacez la clé par une clé RSA d'au moins 3072 bits ou, si l'usage le permet, par une clé à courbe "
          "elliptique de 256 bits ; pour DKIM, 2048 bits au minimum.",
-         (_anssi_crypto("RègleFactorisation.1"), _anssi_tls("R26"), _rfc(8301, "§3.2 (DKIM)"))),
+         (_anssi_crypto("RègleFactorisation.1"), _anssi_tls("R26"), _anssi_ssh("R8"), _rfc(8301, "§3.2 (DKIM)"))),
+    Rule("ssh-v1", Level.HIGH, "Protocole SSH 1 encore accepté",
+         "Le serveur annonce une version 1.x du protocole (« 1.99 » signifie que la version 1 est encore acceptée). "
+         "SSH 1 a des failles de conception connues et n'est plus un protocole sûr.",
+         "Désactivez SSH 1 avec « Protocol 2 » dans sshd_config (inutile sur OpenSSH récent, qui ne le gère plus).",
+         (_anssi_ssh("R1"), _rfc(4253, "§5"))),
+    Rule("ssh-kex-weak", Level.HIGH, "Échange de clés SSH trop faible",
+         "Le serveur annonce un échange de clés fondé sur un module de 1024 bits, que le calcul permet de casser, "
+         "et un client qui propose le même algorithme l'obtient. Le trafic enregistré pourrait alors être déchiffré.",
+         "Retirez ces méthodes de la directive KexAlgorithms et gardez des échanges modernes, par exemple "
+         "curve25519-sha256 ou diffie-hellman-group16-sha512.",
+         (_rfc(9142, "§3.4 et §4"), _anssi_crypto("RègleLogDiscretGFp.1"))),
+    Rule("ssh-cipher-weak", Level.HIGH, "Chiffrement SSH faible",
+         "Le serveur annonce un chiffrement à flux cassé, à blocs de 64 bits, ou aucun chiffrement, et un client qui "
+         "le propose l'obtient. Les échanges protégés par ce chiffrement peuvent être lus ou altérés.",
+         "Retirez ces chiffrements de la directive Ciphers et gardez chacha20-poly1305, AES-GCM ou AES en mode CTR.",
+         (_rfc(8758, "§1"), _anssi_crypto("RègleTailleBlocSym"), _rfc(4253, "§6.3"))),
+    Rule("ssh-dss", Level.HIGH, "Clé d'hôte DSA",
+         "Le serveur annonce l'algorithme ssh-dss ou présente une clé DSA ; DSA est limité à 1024 bits dans SSH et "
+         "n'est plus considéré comme sûr. Un attaquant pourrait se faire passer pour le serveur.",
+         "Retirez ssh-dss de la directive HostKeyAlgorithms, supprimez la clé DSA du serveur et utilisez une "
+         "clé Ed25519 ou RSA d'au moins 3072 bits.",
+         (_anssi_ssh("R7"), _rfc(8332, "§1"))),
     Rule("cert-weak-hash", Level.HIGH, "Certificat signé avec SHA-1 ou MD5",
          "Des collisions ont été réalisées en pratique sur ces deux fonctions de hachage. Un attaquant pourrait "
          "s'en servir pour fabriquer un faux certificat portant une signature valable.",
@@ -77,6 +109,29 @@ RULES: tuple[Rule, ...] = (
          "les clients anciens ou mal configurés à une connexion moins bien protégée.",
          "Désactivez TLS 1.0 et TLS 1.1 après avoir vérifié dans les journaux qu'aucun client utile n'en dépend.",
          (_anssi_tls("R4"),)),
+    Rule("ssh-cipher-cbc", Level.MEDIUM, "Chiffrement SSH en mode CBC",
+         "Le serveur annonce un chiffrement AES en mode CBC, et un client qui le propose l'obtient. "
+         "L'ANSSI exige le mode CTR, car le mode CBC permet dans certains cas de retrouver du texte clair.",
+         "Retirez les chiffrements en mode CBC de la directive Ciphers et gardez AES-GCM, chacha20-poly1305 "
+         "ou AES en mode CTR.",
+         (_anssi_ssh("R15"), _rfc(4253, "§6.3"))),
+    Rule("ssh-sha1-kex", Level.MEDIUM, "Échange de clés SSH fondé sur SHA-1",
+         "Le serveur annonce un échange de clés qui utilise SHA-1, et un client qui le propose l'obtient. "
+         "SHA-1 est une fonction de hachage dépassée, à abandonner.",
+         "Retirez ces méthodes de la directive KexAlgorithms et gardez des échanges en SHA-256 ou plus, "
+         "par exemple curve25519-sha256.",
+         (_rfc(9142, "§3.2.1 et §3.4"), _anssi_crypto("RègleHachage.1 et RègleHachage.2"))),
+    Rule("ssh-sha1-hostkey", Level.MEDIUM, "Clé d'hôte SSH signée avec SHA-1 (ssh-rsa)",
+         "Le serveur annonce l'algorithme ssh-rsa, dont les signatures utilisent SHA-1, et un client qui le propose "
+         "l'obtient. SHA-1 est une fonction de hachage dépassée, à abandonner.",
+         "Retirez ssh-rsa de la directive HostKeyAlgorithms et gardez rsa-sha2-256, rsa-sha2-512 ou ssh-ed25519.",
+         (_rfc(8332, "§1 et §5.1"), _anssi_crypto("RègleHachage.1 et RègleHachage.2"))),
+    Rule("ssh-mac-weak", Level.MEDIUM, "MAC SSH trop faible",
+         "Le serveur annonce un MAC fondé sur MD5 ou une étiquette de 64 bits, et un client qui le propose "
+         "l'obtient. Ces MAC sortent des algorithmes admis par l'ANSSI.",
+         "Retirez les MAC hmac-md5 et umac-64 de la directive MACs et gardez hmac-sha2-256-etm@openssh.com "
+         "ou hmac-sha2-512-etm@openssh.com.",
+         (_anssi_ssh("R15"), _anssi_crypto("RègleMAC.1 et RègleMAC.3"))),
     Rule("cert-expiring", Level.MEDIUM, "Certificat expirant dans les 30 jours",
          "Sans renouvellement, les connexions seront refusées ou signalées comme non sûres dès la date indiquée. "
          "Si le renouvellement est automatique, cette échéance peut être normale.",
@@ -112,6 +167,12 @@ RULES: tuple[Rule, ...] = (
          "Prévoyez des clés RSA d'au moins 3072 bits ou des clés à courbe elliptique lors des prochains "
          "renouvellements.",
          (_anssi_crypto("RègleFactorisation.2"),)),
+    Rule("ssh-mac-sha1", Level.INFO, "MAC SSH fondé sur SHA-1",
+         "Le serveur annonce HMAC-SHA1, que le guide ANSSI sur OpenSSH autorise pour l'intégrité. "
+         "SHA-1 reste une primitive que l'on cherche à faire disparaître à terme.",
+         "Prévoyez de retirer hmac-sha1 de la directive MACs au profit de hmac-sha2-256-etm@openssh.com "
+         "ou de hmac-sha2-512-etm@openssh.com, quand plus aucun client utile n'en dépend.",
+         (_anssi_ssh("R15"),)),
     Rule("tls-no-13", Level.INFO, "TLS 1.3 non proposé",
          "TLS 1.3 est la version la plus sûre du protocole et celle que l'ANSSI demande de privilégier. "
          "TLS 1.2 reste acceptable s'il est bien configuré.",
@@ -122,5 +183,5 @@ RULES: tuple[Rule, ...] = (
          "quantique. Cela compte surtout pour les données qui doivent rester confidentielles longtemps.",
          "Planifiez l'activation d'un échange de clés hybride, par exemple X25519MLKEM768, en commençant par "
          "les services qui transportent les données les plus sensibles.",
-         (_anssi_crypto("RecoSécuLongTerme"), _FIPS_203)),
+         (_anssi_crypto("RecoSécuLongTerme"), _anssi_pq_ssh("§3.2.1 et §4"), _FIPS_203)),
 )
