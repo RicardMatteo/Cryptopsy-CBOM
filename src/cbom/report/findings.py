@@ -267,7 +267,8 @@ def _ssh_v1(observations):
 _GSS_GROUP1 = "gss-group1-sha1-"
 _WEAK_KEX = ("diffie-hellman-group1-sha1", "rsa1024-sha1")
 _SHA1_KEX = ("diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1")
-_WEAK_CIPHERS = ("3des-cbc", "blowfish-cbc", "cast128-cbc", "idea-cbc", "des-cbc", "none")
+_WEAK_CIPHERS = ("3des-cbc", "3des-ctr", "blowfish-cbc", "blowfish-ctr", "cast128-cbc", "cast128-ctr",
+                 "idea-cbc", "idea-ctr", "des-cbc", "none")
 _CBC = ("aes128-cbc", "aes192-cbc", "aes256-cbc", "rijndael-cbc@lysator.liu.se")
 _SHA1_MACS = ("hmac-sha1", "hmac-sha1-96", "hmac-sha1-etm@openssh.com", "hmac-sha1-96-etm@openssh.com")
 
