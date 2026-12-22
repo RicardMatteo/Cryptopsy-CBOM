@@ -5,10 +5,11 @@ Inventaire cryptographique « boîte noire » d'un périmètre (domaines, servic
 ## Ce que fait l'outil
 
 - Couche 1 : certificats et clés publiques (toutes les chaînes servies, par exemple RSA et ECDSA), versions TLS, suites de chiffrement, groupes d'échange de clés, services SMTP/IMAP (STARTTLS), politique mail (SPF, DMARC).
+- SSH : version du protocole, algorithmes proposés (échange de clés, clés d'hôte, chiffrements, MAC) et clés d'hôte, sans jamais s'authentifier.
 - Couche 1.1 : groupes d'échange post-quantiques (ML-KEM hybride ou pur), DNSSEC, clés DKIM, DANE (TLSA), MTA-STS et TLS-RPT.
 - Chaque information porte sa provenance. Ce qui n'a pas pu être déterminé est écrit explicitement « undetermined », jamais présenté comme une absence.
 
-Ce que l'outil ne fait pas : pas de score de risque, pas d'analyse de conformité. Le rapport client (`cbom report`) signale des constats sourcés, sans note globale. SSH, JavaScript et applications mobiles ne sont pas couverts (reportés).
+Ce que l'outil ne fait pas : pas de score de risque, pas d'analyse de conformité. Le rapport client (`cbom report`) signale des constats sourcés, sans note globale. JavaScript et applications mobiles ne sont pas couverts (reportés).
 
 ## Avertissement légal
 
@@ -55,12 +56,14 @@ tls www.example.com:443        # crt.sh
 tls mta-sts.example.com:443    # MTA-STS example.com
 smtp mx1.example.com:25        # MX example.com
 imap imap.example.com:143      # SRV example.com
+ssh bastion.example.com:22     # declared
 # smtp mx.provider.example:25  # third-party host outside scope (MX example.com)
 ```
 
 - `scope <domaine>` : obligatoire, une ou plusieurs lignes. Toute cible hors de ces domaines (ou sous-domaines) fait refuser le fichier.
 - `dns <hôte>` : DNSSEC, DKIM, SPF/DMARC, MTA-STS. Pas de port.
 - `tls <hôte>:<port>`, `smtp <hôte>:<port>`, `imap <hôte>:<port>` : port obligatoire. TLS direct pour `tls`, STARTTLS pour `smtp` et `imap`. DANE est aussi interrogé sur ces cibles.
+- `ssh <hôte>:<port>` : version du protocole, algorithmes proposés et clés d'hôte, sans authentification. Port obligatoire.
 - Les MX tiers (hors scope) sont proposés en commentaire : ne pas les décommenter sans autorisation de leur propriétaire, et le fichier serait de toute façon refusé tant qu'ils ne sont pas dans un `scope`.
 - La ligne `tls mta-sts.<domaine>:443` est proposée si ce nom résout. Elle doit être présente (non commentée) pour que la politique MTA-STS soit téléchargée ; sinon le mode MTA-STS est `undetermined` (raison : cible non approuvée).
 - `#` commence un commentaire. Les doublons sont ignorés.
@@ -77,6 +80,16 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 - `--timeout` : délai réseau en secondes, entier de 1 à 300 (défaut 5).
 - Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
 - Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles. U et P comptent des observations parmi les N. S'il reste des cibles non terminées, elles sont comptées à part : `N observations (U undetermined), M targets not completed -> cbom.json`.
+
+#### SSH
+
+Une cible `ssh` coûte 1 + N connexions : une pour lire l'identification et la liste d'algorithmes du serveur (`SSH_MSG_KEXINIT`), puis une par type de clé d'hôte annoncé (N, plafonné à 8), car le serveur ne présente qu'une clé par connexion. Les noms `ssh-rsa`, `rsa-sha2-256` et `rsa-sha2-512` désignent la même clé RSA et partagent une connexion. Les connexions se font l'une après l'autre, avec une pause de `--interval` secondes (au plus 0,5) entre deux.
+
+- Le client se présente par `SSH-2.0-cbom`.
+- Aucune authentification n'est jamais tentée : le client n'envoie que son identification, sa liste d'algorithmes et le début de l'échange de clés, puis ferme. Il ne lit ni n'écrit de `known_hosts`.
+- Les journaux du serveur contiendront donc des fermetures avant authentification (« connection closed [preauth] », ou équivalent), une par connexion. À signaler à l'équipe du client avant le scan.
+- `cbom discover` ne propose aucune ligne `ssh` : le port n'est pas deviné, les ajouter à la main dans le fichier de cibles.
+- Les niveaux appliqués dans le rapport sont fixés dans le code, avec leur source (ANSSI DAT-NT-007 v1.3, ANSSI-FT-116, ANSSI-PG-083, RFC) ; il n'existe pas encore de fichier pour les modifier.
 
 Chaque scan est un « run » enregistré dans le fichier SQLite.
 
@@ -108,8 +121,8 @@ Lire le rapport :
 
 - **Synthèse** : les constats dans l'ordre où les traiter (Élevé, Moyen, Information), et pour chaque type de contrôle le nombre de cibles où il n'a pas pu être vérifié. Une paire cible-contrôle compte comme non vérifiée dès qu'une observation de ce contrôle est indéterminée ou partielle, que la cible n'a pas été terminée, ou qu'aucun résultat n'est enregistré.
 - **Constats** : ce qui a été vu, où, pourquoi c'est un sujet, l'action conseillée et la source publiée (ANSSI, RFC, NIST). Une mention « À confirmer » signale un élément observé avec une confiance réduite.
-- **Préparation post-quantique** : chaque service TLS est dans une seule des trois listes (accepte l'échange hybride, ne l'accepte pas, non vérifié).
-- **Inventaire** : tout ce qui a été observé, avec ou sans constat.
+- **Préparation post-quantique** : chaque service TLS ou SSH est dans une seule des trois listes (accepte l'échange hybride, ne l'accepte pas, non vérifié).
+- **Inventaire** : tout ce qui a été observé, avec ou sans constat, y compris les serveurs SSH, leurs algorithmes et leurs clés d'hôte.
 - **Non vérifié** : toujours présente. Un contrôle indéterminé ne produit jamais de constat : absence de constat ne veut pas dire absence de problème.
 
 Les textes lus sur le réseau sont affichés comme du texte, jamais interprétés, et les caractères invisibles y apparaissent sous la forme `\u202e`. Quand une cellule contient plusieurs enregistrements, chacun est sur sa ligne ; un saut de ligne à l'intérieur d'un enregistrement apparaît `\u000a`.
