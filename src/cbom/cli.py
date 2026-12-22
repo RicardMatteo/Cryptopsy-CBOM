@@ -13,6 +13,7 @@ from cbom.collectors.dkim import DkimCollector
 from cbom.collectors.dnssec import DnssecCollector
 from cbom.collectors.mailpolicy import MailPolicyCollector
 from cbom.collectors.mtasts import MtaStsCollector
+from cbom.collectors.ssh import SshCollector
 from cbom.collectors.tls import TlsCollector
 from cbom.core.collector import Collector, CollectorContext, kinds_of
 from cbom.core.model import Observation
@@ -45,6 +46,7 @@ def build_collectors(settings: ScanSettings, scope: Sequence[str] = ()) -> list[
         DkimCollector(r),
         DaneCollector(r, scope),
         MtaStsCollector(r, fetch_mta_sts_policy),
+        SshCollector(),
     ]
 
 

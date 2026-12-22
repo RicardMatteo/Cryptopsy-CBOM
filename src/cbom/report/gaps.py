@@ -24,7 +24,8 @@ _CONTROLS = {
     AssetKind.SERVICE: "Service TLS", AssetKind.PROTOCOL: "Version de TLS", AssetKind.TLS_GROUP: "Échange de clés",
     AssetKind.CERTIFICATE: "Certificat", AssetKind.DKIM_KEY: "DKIM", AssetKind.DNSSEC_ZONE: "DNSSEC",
     AssetKind.DNSSEC_KEY: "DNSSEC", AssetKind.DANE: "DANE", AssetKind.MAIL_POLICY: "Politique de messagerie",
-    AssetKind.COLLECTOR_ERROR: "Contrôle interrompu",
+    AssetKind.COLLECTOR_ERROR: "Contrôle interrompu", AssetKind.SSH_SERVER: "Version SSH",
+    AssetKind.SSH_ALGORITHM: "Algorithmes SSH", AssetKind.SSH_HOST_KEY: "Clé d'hôte SSH",
 }
 _POLICIES = {"spf": "SPF", "dmarc": "DMARC", "mta-sts": "MTA-STS", "tls-rpt": "TLS-RPT"}
 _COLLECTORS = {"dns.dane": "DANE", "dns.dnssec": "DNSSEC", "dns.dkim": "DKIM", "dns.mailpolicy": "SPF et DMARC",

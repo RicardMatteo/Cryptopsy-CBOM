@@ -56,3 +56,11 @@ def test_guard_rejects_unapproved_target():
     guard.check(Target("tls", "www.example.com", 443))
     with pytest.raises(OutOfScopeError):
         guard.check(Target("tls", "www.example.com", 8443))
+
+
+def test_targets_file_ssh_requires_port():
+    with pytest.raises(TargetsFileError, match="port required for ssh"):
+        parse_targets_file("scope example.com\nssh bastion.example.com\n", kinds=KINDS)
+    tf = parse_targets_file("scope example.com\nssh bastion.example.com:22\n", kinds=KINDS)
+    assert tf.targets == (Target("ssh", "bastion.example.com", 22),)
+    assert tf.targets[0].uri == "ssh://bastion.example.com:22"

@@ -26,8 +26,8 @@ def offline_dns(monkeypatch):
 def test_scan_registers_layer_1_1_collectors():
     collectors = build_collectors(ScanSettings(), ("example.com",))
     assert [c.name for c in collectors] == [
-        "tls.sslyze", "dns.mailpolicy", "dns.dnssec", "dns.dkim", "dns.dane", "mail.mtasts"]
-    assert kinds_of(collectors) == {"tls": True, "smtp": True, "imap": True, "dns": False}
+        "tls.sslyze", "dns.mailpolicy", "dns.dnssec", "dns.dkim", "dns.dane", "mail.mtasts", "ssh"]
+    assert kinds_of(collectors) == {"tls": True, "smtp": True, "imap": True, "dns": False, "ssh": True}
 
 
 @pytest.fixture(scope="module")

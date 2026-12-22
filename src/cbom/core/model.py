@@ -30,6 +30,9 @@ class AssetKind(StrEnum):
     DNSSEC_KEY = "dnssec-key"
     DKIM_KEY = "dkim-key"
     DANE = "dane"
+    SSH_SERVER = "ssh-server"
+    SSH_ALGORITHM = "ssh-algorithm"
+    SSH_HOST_KEY = "ssh-host-key"
 
 
 def confidence_for(method: Method, *, weak: bool = False) -> Confidence:
