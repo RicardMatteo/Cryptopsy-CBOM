@@ -70,7 +70,10 @@ class Observation:
     def partial_gaps(self) -> tuple[str, ...]:
         """What is missing from a determined observation: "<property>: <reason>", set by collectors
         in the `gaps` attribute. Progress, summary and export all rely on this one rule."""
-        return tuple(self.attributes.get("gaps", ())) if self.determined else ()
+        gaps = self.attributes.get("gaps")
+        if not self.determined or gaps is None:
+            return ()
+        return tuple(map(str, gaps)) if isinstance(gaps, (list, tuple)) else (str(gaps),)  # damaged row
 
 
 def undetermined(kind: AssetKind, key: str, target: str, source: str,

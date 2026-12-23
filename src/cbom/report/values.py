@@ -65,8 +65,7 @@ def partial_gaps(o: Observation) -> tuple[str, ...]:
     """The partial gaps of a determined row: those it records, and those its values show."""
     if not o.determined:
         return ()
-    stored = o.attributes.get("gaps")
-    recorded = [] if stored is None else [str(g) for g in stored] if isinstance(stored, list) else [str(stored)]
+    recorded = o.partial_gaps
     properties = {g.partition(": ")[0] for g in recorded}
     return (*recorded, *(g for g in _derived(o) if g.partition(": ")[0] not in properties))
 

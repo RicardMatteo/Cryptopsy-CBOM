@@ -121,6 +121,33 @@ def test_validator_rejects_invalid_document():
         validate_cbom('{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "bogus", "name": "x"}]}')
 
 
+def _document(*properties):
+    return json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [
+        {"type": "library", "name": "x", "properties": list(p)} for p in properties]})
+
+
+def test_validator_rejects_equal_components_whatever_the_order_of_their_fields():
+    text = ('{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": '
+            '[{"type": "library", "name": "x"}, {"type": "library", "name": "y"}, {"name": "x", "type": "library"}]}')
+    with pytest.raises(CbomValidationError, match=r"^\$\.components: array has non-unique elements$"):
+        validate_cbom(text)
+    a, b = {"name": "a", "value": "1"}, {"name": "b", "value": "1"}
+    validate_cbom(_document([a], [b], [a, b], [b, a]))  # the order inside an array counts
+
+
+def test_uniqueness_follows_json_equality():
+    from cbom.export.validate import _LinearValidator
+    unique = _LinearValidator({"uniqueItems": True}).is_valid
+    assert not unique([1, 1.0]) and not unique([{"a": [True]}, {"a": [True]}])
+    assert unique([1, True]) and unique([{"a": 0}, {"a": False}]) and unique([[], {}]) and unique(["1", 1, None])
+
+
+def test_validation_error_is_one_short_line():
+    with pytest.raises(CbomValidationError) as err:
+        validate_cbom(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": "x\n" * 5000}))
+    assert "\n" not in str(err.value) and str(err.value).startswith("$.components: ") and len(str(err.value)) < 300
+
+
 def test_reexport_of_the_same_run_is_byte_identical():
     first, second = to_json(build_bom([spf()], RUN)), to_json(build_bom([spf()], RUN))
     assert first == second

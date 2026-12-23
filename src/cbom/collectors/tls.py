@@ -1,6 +1,7 @@
 """Direct TLS endpoint inventory using sslyze."""
+import time
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from traceback import TracebackException
 
@@ -52,6 +53,36 @@ GROUP_TYPES: dict[OpenSslGroupTypeEnum, tuple[str, str]] = {
 }
 
 
+# What is lost when the time limit of a target is reached is at the end: old versions, usually refused.
+_SCAN_ORDER = (ScanCommand.CERTIFICATE_INFO, ScanCommand.TLS_1_3_CIPHER_SUITES, ScanCommand.SUPPORTED_GROUPS,
+               ScanCommand.TLS_1_2_CIPHER_SUITES, ScanCommand.TLS_1_1_CIPHER_SUITES,
+               ScanCommand.TLS_1_0_CIPHER_SUITES, ScanCommand.SSL_3_0_CIPHER_SUITES,
+               ScanCommand.SSL_2_0_CIPHER_SUITES)
+
+
+class TimeLimitReached(ConnectionToServerFailed):
+    """No connection was attempted. The parent matters: the scanner waits forever for a connectivity test that ends
+    with anything else, and takes a failed or unanswered handshake for a refusal."""
+
+
+class _TimedConfiguration(ServerNetworkConfiguration):
+    """The scanner cannot be stopped, but it reads `network_timeout` before each connection: past the deadline,
+    that read fails, and with it every test left."""
+
+    def limit(self, location: ServerNetworkLocation, clock: Callable[[], float], deadline: float) -> None:
+        self.__dict__.update(_location=location, _clock=clock, _deadline=deadline)
+
+    @property
+    def network_timeout(self) -> int:
+        if self._clock() >= self._deadline:
+            raise TimeLimitReached(self._location, self, _TIME_LIMIT)
+        return self.__dict__["network_timeout"]
+
+    @network_timeout.setter
+    def network_timeout(self, value: int) -> None:  # the generated __init__ goes through here
+        self.__dict__["network_timeout"] = value
+
+
 # What cryptography raises on a certificate it cannot read; the last two are not ValueErrors.
 UNREADABLE_CERTIFICATE = (ValueError, UnsupportedAlgorithm, DuplicateExtension, UnsupportedGeneralNameType)
 
@@ -59,6 +90,8 @@ UNREADABLE_CERTIFICATE = (ValueError, UnsupportedAlgorithm, DuplicateExtension, 
 def _qualified(cls: type[Exception]) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
+
+_TIME_LIMIT = "time limit of the target reached"
 
 # Exact exception type, as a traceback prints it -> what a reader needs to know.
 CONNECTIVITY_REASONS: dict[str, str] = {_qualified(cls): reason for cls, reason in {
@@ -69,6 +102,7 @@ CONNECTIVITY_REASONS: dict[str, str] = {_qualified(cls): reason for cls, reason 
     TlsHandshakeTimedOut: "TLS handshake timed out",
     ServerRejectedTlsHandshake: "TLS handshake rejected by the server",
     ConnectionToServerFailed: "connection failed",
+    TimeLimitReached: _TIME_LIMIT,
 }.items()}
 
 _SSL2_ONLY = "the server only supports SSL 2.0"
@@ -155,10 +189,19 @@ def _command_error(attempt) -> str:
     return attempt.error_reason.value if attempt.error_reason else "unknown"
 
 
+def _out_of_time(attempt) -> bool:
+    raw = _raw_error(attempt.error_trace)
+    return raw is not None and raw.partition(": ")[0] == _qualified(TimeLimitReached)
+
+
+def _command_failure(attempt) -> str:
+    return _TIME_LIMIT if _out_of_time(attempt) else f"scan command error: {_command_error(attempt)}"
+
+
 def group_observations(attempt, target: Target, observed_at: datetime) -> list[Observation]:
     if attempt.status is ScanCommandAttemptStatusEnum.ERROR:
         return [undetermined(AssetKind.TLS_GROUP, f"tls-group:unknown:{target.uri}", target.uri, SOURCE,
-                             f"scan command error: {_command_error(attempt)}", observed_at)]
+                             _command_failure(attempt), observed_at)]
     if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
         return []
     result = attempt.result
@@ -291,7 +334,10 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
     observations: list[Observation] = []
 
     info = scan.certificate_info
-    if info.status is ScanCommandAttemptStatusEnum.ERROR:
+    if info.status is ScanCommandAttemptStatusEnum.ERROR and _out_of_time(info):
+        observations.append(undetermined(
+            AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE, _TIME_LIMIT, observed_at))
+    elif info.status is ScanCommandAttemptStatusEnum.ERROR:
         detail = ": ".join(filter(None, (_command_error(info), _raw_error(info.error_trace))))
         observations.append(undetermined(
             AssetKind.CERTIFICATE, f"cert:unknown:{endpoint}", target.uri, SOURCE,
@@ -308,7 +354,7 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
         if attempt.status is ScanCommandAttemptStatusEnum.ERROR:
             observations.append(undetermined(
                 AssetKind.PROTOCOL, f"protocol:{target.uri}:{version}", target.uri, SOURCE,
-                f"scan command error: {_command_error(attempt)}", observed_at))
+                _command_failure(attempt), observed_at))
             continue
         if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
             continue
@@ -345,6 +391,9 @@ class TlsCollector:
     name = SOURCE
     kinds = {"tls": True, "smtp": True, "imap": True}
 
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
         try:
@@ -353,9 +402,12 @@ class TlsCollector:
         except NameResolutionError as exc:
             return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
                                  exc.cause, ctx.now())]
+        deadline = self._clock() + ctx.settings.target_timeout_s
         failures = []
         for address in addresses[:MAX_ADDRESSES]:
-            result = self._scan(target, address, ctx.settings)
+            if failures and self._clock() >= deadline:
+                break
+            result = self._scan(target, address, ctx.settings, deadline)
             if _has_tls(result):
                 return observations_from_result(result, target, address, ctx.now())
             failures.append((address, result.connectivity_error_trace))
@@ -364,16 +416,18 @@ class TlsCollector:
         return [connectivity_gap(failures, target, ctx.now(), untried=len(addresses) - len(failures)),
                 *observed_without_tls(failures[-1], target, ctx.now())]
 
-    def _scan(self, target: Target, address: str, settings: ScanSettings) -> ServerScanResult:
+    def _scan(self, target: Target, address: str, settings: ScanSettings, deadline: float) -> ServerScanResult:
         # Given an address, the scanner never resolves the name: every connection goes to that address.
-        request = ServerScanRequest(
-            server_location=ServerNetworkLocation(target.host, target.port, ip_address=address),
-            network_configuration=ServerNetworkConfiguration(
-                tls_server_name_indication=target.host,
-                tls_opportunistic_encryption=STARTTLS[target.kind],
-                network_timeout=settings.network_timeout_s,
-                network_max_retries=settings.network_max_retries),
-            scan_commands={ScanCommand.CERTIFICATE_INFO, ScanCommand.SUPPORTED_GROUPS, *VERSION_COMMANDS})
+        location = ServerNetworkLocation(target.host, target.port, ip_address=address)
+        configuration = _TimedConfiguration(
+            tls_server_name_indication=target.host,
+            tls_opportunistic_encryption=STARTTLS[target.kind],
+            network_timeout=settings.network_timeout_s,
+            # The scanner counts attempts. One connection lost costs it the whole TLS version under test.
+            network_max_retries=settings.network_max_retries + 1)
+        configuration.limit(location, self._clock, deadline)
+        request = ServerScanRequest(server_location=location, network_configuration=configuration,
+                                    scan_commands=_SCAN_ORDER)
         with warnings.catch_warnings():
             # The bundled trust stores hold certificates with a non-positive serial number;
             # the warning is harmless noise for an inventory. Nothing else is silenced.

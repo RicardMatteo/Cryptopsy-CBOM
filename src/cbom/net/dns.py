@@ -47,9 +47,16 @@ def _format(rdtype: str, rdata) -> str:
     return rdata.to_text()
 
 
+class ResolverConfigurationError(Exception):
+    """The system names no DNS server."""
+
+
 class DnsPythonResolver:
     def __init__(self, timeout_s: float = 5.0):
-        self._resolver = dns.resolver.Resolver()
+        try:
+            self._resolver = dns.resolver.Resolver()
+        except dns.resolver.NoResolverConfiguration as exc:
+            raise ResolverConfigurationError("no DNS server configured on this system (/etc/resolv.conf)") from exc
         self._resolver.lifetime = timeout_s
 
     def query(self, name: str, rdtype: str) -> DnsAnswer:

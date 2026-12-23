@@ -84,6 +84,7 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 
 - `--interval` : secondes entre deux cibles, de 0 à 3600 (défaut 2).
 - `--timeout` : délai réseau en secondes, entier de 1 à 300 (défaut 5).
+- `--target-timeout` : temps maximal en secondes pour une cible `tls`, `smtp` ou `imap`, entier de 10 à 86400 (défaut 900). Une fois écoulé, plus aucune connexion n'est ouverte vers la cible et le scan passe à la suivante. Les tests terminés sont gardés, les autres sont `undetermined` (`time limit of the target reached`). Ils sont faits du plus utile au moins utile : certificats, TLS 1.3, groupes, TLS 1.2, puis les anciennes versions. La limite est vérifiée avant chaque connexion : celle en cours se termine d'abord.
 - `--allow-private` : scanner aussi les noms qui mènent à des adresses non publiques (voir « Adresses internes »).
 - Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
 - Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles. U et P comptent des observations parmi les N. S'il reste des cibles non terminées, elles sont comptées à part : `N observations (U undetermined), M targets not completed -> cbom.json`.
@@ -139,7 +140,7 @@ PDF : ouvrir le fichier dans un navigateur, Imprimer, Enregistrer au format PDF.
 
 Les règles (condition, niveau, explication, action, source) sont dans `src/cbom/report/rules.py` et `src/cbom/report/findings.py`. Leur version figure en bas du rapport.
 
-Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export et report, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
+Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export et report, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire, aucun serveur DNS configuré sur le poste, CBOM non conforme au schéma), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
 
 ## Lire le CBOM
 
@@ -162,6 +163,8 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
 
 Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui accepte TLS 1.3 mais pas TLS 1.2 ne montre que son certificat par défaut ; ce certificat porte alors `cbom:partial_gap` = `cert: other certificates of <hôte>:<port> not checked (TLS 1.2 not accepted)`. S'il est illisible, ce texte est ajouté à `cbom:undetermined_reason`.
+
+Lignes illisibles : si une observation enregistrée est incomplète ou contient une valeur du mauvais type (base ancienne ou endommagée), son composant est `undetermined` avec la raison `stored observation could not be read`, et le reste du CBOM est exporté.
 
 Délais TLS : un serveur qui ne répond pas à une négociation ne l'a pas refusée. Une version de TLS restée sans réponse est `undetermined` (`TLS handshake timed out for N cipher suites`), et si c'est TLS 1.3, ses groupes d'échange de clés le sont aussi. Quand seules certaines suites d'une version acceptée restent sans réponse, la version porte un `cbom:partial_gap`. Limite : le moteur de scan ne distingue pas un groupe refusé d'un groupe resté sans réponse. Un équipement qui bloque seulement les échanges post-quantiques (messages plus longs) sera donc vu comme ne les acceptant pas.
 

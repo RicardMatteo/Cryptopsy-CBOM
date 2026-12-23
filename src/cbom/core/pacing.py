@@ -10,6 +10,7 @@ class ScanSettings:
     network_timeout_s: int = 5
     network_max_retries: int = 1
     allow_private: bool = False  # connect to names that lead to non-public addresses
+    target_timeout_s: float = 900  # for all the connections of one TLS target
 
 
 class Pacer:

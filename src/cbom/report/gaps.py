@@ -39,6 +39,8 @@ _REASONS = (
     ("non-public address refused", "Le nom de la cible mène à une adresse interne ou réservée : l'outil ne l'a pas "
                                    "contactée."),
     ("scan command error", "Le test a échoué avant de donner un résultat."),
+    ("time limit of the target reached", "Le temps accordé à cette cible était écoulé avant la fin de ce test : le "
+                                         "serveur répond lentement, ou a cessé de répondre pendant le scan."),
     ("TLS handshake timed out for ", "Le serveur n'a pas répondu à certaines propositions dans le délai prévu : "
                                      "impossible de dire s'il les accepte."),
     ("TLS 1.3 handshake timed out", "Le serveur n'a pas répondu aux propositions TLS 1.3 : ses groupes d'échange de "
@@ -99,6 +101,8 @@ _CONNECTIVITY = (
      "Le serveur a refusé le passage en connexion chiffrée (STARTTLS)."),
     (r"no TLS version or cipher suite|\S*ServerTlsConfigurationNotSupported",
      "Le serveur a été joint, mais aucune version de TLS ni suite proposée par l'outil n'a été acceptée."),
+    (r"time limit of the target reached", "Le temps accordé à cette cible était écoulé avant qu'une connexion TLS soit "
+                                          "établie."),
     (r"connection timed out|\S*ConnectionToServerTimedOut", "Le serveur n'a pas répondu dans le délai prévu."),
     (r"connection refused or reset|\S*ServerRejectedConnection", "Le serveur a refusé ou coupé la connexion."),
     (r"TLS handshake timed out|\S*TlsHandshakeTimedOut", "La négociation TLS n'a pas abouti dans le délai prévu."),

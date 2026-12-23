@@ -558,9 +558,46 @@ def test_damaged_row_is_one_error_line_and_keeps_the_previous_output(tmp_path, c
     assert out.read_text() == "previous"
 
 
+def test_invalid_cbom_is_one_error_line_and_keeps_the_previous_output(tmp_path, capsys, monkeypatch):
+    from cbom.export.validate import CbomValidationError
+
+    def refuse(text):
+        raise CbomValidationError("$.components: odd")
+    monkeypatch.setattr("cbom.export.cyclonedx.validate_cbom", refuse)
+    db, out = tmp_path / "m.sqlite", tmp_path / "e.json"
+    make_old_database(db)
+    out.write_text("previous")
+    assert main(["export", "--db", str(db), "--output", str(out)]) == 1
+    warning, error = capsys.readouterr().err.splitlines()
+    assert warning.startswith("warning: run ") and error == (
+        f"error: the CBOM of {db} does not conform to CycloneDX 1.6 and was not written: $.components: odd")
+    assert out.read_text() == "previous"
+
+
+@pytest.mark.parametrize("command", ["scan", "discover"])
+def test_system_without_dns_server_is_one_error_line(tmp_path, capsys, monkeypatch, command):
+    import dns.resolver
+    from cbom.net.dns import DnsPythonResolver
+
+    def unconfigured(*args, **kwargs):
+        raise dns.resolver.NoResolverConfiguration
+    def forbidden(domain, **kw):
+        raise AssertionError("crt.sh queried")
+    monkeypatch.setattr(dns.resolver, "Resolver", unconfigured)
+    monkeypatch.setattr("cbom.cli.DnsPythonResolver", DnsPythonResolver)
+    monkeypatch.setattr("cbom.cli.fetch_ct_names", forbidden)
+    if command == "scan":
+        code = scan(tmp_path, f"scope localhost\ntls localhost:{free_port()}\n")
+    else:
+        code = main(["discover", "example.com", "--output", str(tmp_path / "t.txt")])
+    assert code == 1 and one_error_line(capsys).startswith("error: no DNS server configured")
+    assert not (tmp_path / "m.sqlite").exists()
+
+
 @pytest.mark.parametrize("option,value,bounds", [
     *[("--interval", v, "0 and 3600") for v in ("-1", "nan", "inf", "1e400", "3601", "x")],
-    *[("--timeout", v, "1 and 300") for v in ("0", "-1", "301", "2.5", "nan")]])
+    *[("--timeout", v, "1 and 300") for v in ("0", "-1", "301", "2.5", "nan")],
+    *[("--target-timeout", v, "10 and 86400") for v in ("9", "86401", "60.5")]])
 def test_option_out_of_bounds_is_refused_before_anything_is_removed(tmp_path, no_scan, capsys, option, value, bounds):
     targets, db, out = tmp_path / "targets.txt", tmp_path / "m.sqlite", tmp_path / "c.json"
     targets.write_text(THREE)

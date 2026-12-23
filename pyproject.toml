@@ -12,6 +12,7 @@ dependencies = [
     "dnspython>=2.6,<3",
     "cyclonedx-python-lib[json-validation]>=11,<12",
     "jinja2>=3.1,<4",
+    "jsonschema>=4.18,<5",
     "publicsuffixlist>=1.1.2.20261214",
 ]
 

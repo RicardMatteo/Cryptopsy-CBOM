@@ -25,8 +25,9 @@ from cbom.core.scope import (
 from cbom.core.store import ObservationStore, RunInfo, RunState, RunStatus
 from cbom.discover import discover, render_targets_file
 from cbom.export.cyclonedx import build_bom, to_json
+from cbom.export.validate import CbomValidationError
 from cbom.net.crtsh import fetch_ct_names
-from cbom.net.dns import DnsPythonResolver
+from cbom.net.dns import DnsPythonResolver, ResolverConfigurationError
 from cbom.net.mtasts import fetch_mta_sts_policy
 from cbom.output import OutputError, is_special, output_error, path_error, remove_output, write_output
 from cbom.report.html import render
@@ -136,7 +137,8 @@ def _scan(args: argparse.Namespace) -> int:
     if (message := path_error("database", args.db) or output_error(args.output, args.targets, args.db)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
-    settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout, allow_private=args.allow_private)
+    settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout, allow_private=args.allow_private,
+                            target_timeout_s=args.target_timeout)
     try:
         text = args.targets.read_text(encoding="utf-8")
     except OSError as err:
@@ -260,6 +262,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="seconds between targets, 0 to 3600 (default 2)")
     p.add_argument("--timeout", type=_between(int, 1, 300), default=5,
                    help="network timeout in seconds, 1 to 300 (default 5)")
+    p.add_argument("--target-timeout", type=_between(int, 10, 86400), default=900,
+                   help="time limit in seconds for one TLS, SMTP or IMAP target, 10 to 86400 (default 900)")
     p.add_argument("--allow-private", action="store_true",
                    help="also scan names that lead to private, loopback or reserved addresses")
     p.set_defaults(func=_scan)
@@ -285,6 +289,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except sqlite3.Error as err:
         print(f"error: database {args.db}: {err}", file=sys.stderr)
         return EXIT_USAGE
-    except OutputError as err:
+    except CbomValidationError as err:
+        print(f"error: the CBOM of {args.db} does not conform to CycloneDX 1.6 and was not written: {err}",
+              file=sys.stderr)
+        return EXIT_USAGE
+    except (OutputError, ResolverConfigurationError) as err:
         print(f"error: {err}", file=sys.stderr)
         return EXIT_USAGE

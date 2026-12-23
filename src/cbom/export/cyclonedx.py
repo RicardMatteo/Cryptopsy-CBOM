@@ -2,6 +2,7 @@
 import json
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
@@ -110,7 +111,7 @@ def _key_owners(primaries: Sequence[Observation]) -> dict[str, Observation]:
         if obs.kind is not AssetKind.CERTIFICATE or not obs.determined:
             continue
         ref = f"key:sha256:{obs.attributes['public_key']['spki_sha256']}"
-        rank = lambda o: (o.attributes["position"] != "leaf", o.attributes["subject"], o.key)  # noqa: E731
+        rank = lambda o: (o.attributes["position"] != "leaf", str(o.attributes["subject"]), o.key)  # noqa: E731
         if ref not in owners or rank(obs) < rank(owners[ref]):
             owners[ref] = obs
     return owners
@@ -465,6 +466,19 @@ def _not_scanned(target: str) -> Component:
     return comp
 
 
+def _build(primary: Observation) -> list[Component] | None:
+    """The components of an observation; None for a row of an older or damaged database that lacks a value they
+    need, or holds one of another type."""
+    builder = BUILDERS[primary.kind] if primary.determined else _undetermined
+    try:
+        components = builder(primary)
+        for comp in components:
+            hash(comp)  # the library accepts any value, and only fails when it stores the component
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return components
+
+
 def build_bom(observations: Sequence[Observation], run: RunInfo,
               state: RunState = RunState(RunStatus.UNKNOWN)) -> Bom:
     groups: dict[str, list[Observation]] = {}
@@ -473,10 +487,13 @@ def build_bom(observations: Sequence[Observation], run: RunInfo,
 
     components: dict[str, Component] = {}
     evidence_obs: dict[str, list[Observation]] = {}
-    for group in groups.values():
-        primary = _primary(group)
-        builder = BUILDERS[primary.kind] if primary.determined else _undetermined
-        for comp in builder(primary):
+    for key, group in groups.items():
+        built = _build(_primary(group))
+        if built is None:  # as in the report: a gap, which does not cost the rest of the inventory
+            group = groups[key] = [replace(o, determined=False, attributes={
+                "reason": "stored observation could not be read"}) for o in group]
+            built = _undetermined(_primary(group))
+        for comp in built:
             ref = comp.bom_ref.value
             components.setdefault(ref, comp)
             evidence_obs.setdefault(ref, []).extend(group)

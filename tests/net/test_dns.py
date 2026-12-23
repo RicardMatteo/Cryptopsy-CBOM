@@ -1,5 +1,6 @@
 import dns.exception, dns.name, dns.rdata, dns.resolver
 import pytest
+
 from cbom.net.dns import DnsAnswer, DnsPythonResolver, DnsStatus
 from helpers.dnsdata import DIGEST, KEY_B64, TLSA_HASH
 

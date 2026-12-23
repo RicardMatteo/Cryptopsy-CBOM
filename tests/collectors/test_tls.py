@@ -24,6 +24,7 @@ from cbom.core.model import AssetKind
 from cbom.core.scope import OutOfScopeError, Target
 from cbom.net.sshclient import _P1
 from cbom.report.findings import evaluate
+from helpers import servers
 from helpers.certs import make_cert, make_leaf_pem, write_pem
 from helpers.factories import T0, make_ctx
 from helpers.servers import free_port, serve
@@ -214,6 +215,64 @@ def test_next_address_is_tried_when_the_first_does_not_connect(leaf, monkeypatch
     assert proto.attributes["address"] == "127.0.0.1" and all(o.determined for o in obs)
 
 
+LIMIT = "time limit of the target reached"
+
+
+def test_past_the_time_limit_no_connection_is_opened_and_finished_tests_are_kept(leaf):
+    with serve(*leaf, mode="tls12+13") as srv:
+        target = Target("tls", "localhost", srv.port)
+        settings = ScanSettings(interval_s=0, network_timeout_s=1, allow_private=True, target_timeout_s=60)
+        obs = TlsCollector(clock=lambda: srv.connections).collect(target, make_ctx([target], settings))
+        assert srv.connections <= 61
+    versions = {o.key.rpartition(":")[2]: o for o in obs if o.kind is AssetKind.PROTOCOL}
+    assert versions.pop("TLSv1.3").determined
+    assert set(versions) == {"TLSv1.2", "TLSv1.1", "TLSv1.0", "SSLv3", "SSLv2"}
+    assert {o.attributes["reason"] for o in versions.values()} == {LIMIT}
+    assert [o for o in obs if o.kind is AssetKind.CERTIFICATE and o.determined]
+    assert [o for o in obs if o.kind is AssetKind.TLS_GROUP and o.determined]
+
+
+def test_unfinished_certificate_and_group_tests_prove_nothing(leaf):
+    with serve(*leaf, mode="tls12+13") as srv:
+        target = Target("tls", "localhost", srv.port)
+        settings = ScanSettings(interval_s=0, network_timeout_s=1, allow_private=True, target_timeout_s=3)
+        obs = TlsCollector(clock=lambda: srv.connections).collect(target, make_ctx([target], settings))
+    assert {o.kind for o in obs} == {AssetKind.CERTIFICATE, AssetKind.TLS_GROUP, AssetKind.PROTOCOL}
+    assert {(o.determined, o.attributes["reason"]) for o in obs} == {(False, LIMIT)}
+    assert evaluate(obs) == ()
+
+
+def test_time_limit_during_the_connectivity_test_ends_the_scan(connected):
+    ticks = iter([0, 0])
+    target = Target("tls", "localhost", 443)
+    (gap,) = TlsCollector(clock=lambda: next(ticks, 1000)).collect(
+        target, make_ctx([target], ScanSettings(interval_s=0, allow_private=True, target_timeout_s=0)))
+    assert connected == [] and gap.kind is AssetKind.SERVICE
+    assert gap.attributes["reason"].startswith(f"connectivity error: {LIMIT} (tried ")
+
+
+def test_time_limit_applies_to_all_the_addresses_together(monkeypatch, connected):
+    SystemResolver(monkeypatch, {"www.example.com.": ["127.0.0.2", "127.0.0.3"]})
+    ticks = iter([0, 0])  # start, first connection
+    target = Target("tls", "www.example.com", free_port())
+    (gap,) = TlsCollector(clock=lambda: next(ticks, 1000)).collect(target, make_ctx([target], FAST))
+    assert connected == ["127.0.0.2"]
+    assert gap.attributes["reason"].endswith("(tried 127.0.0.2); other addresses not tried: 1")
+
+
+@pytest.mark.parametrize("retries, lost", [(0, True), (1, False)])
+def test_one_connection_without_answer_is_tried_again(leaf, monkeypatch, retries, lost):
+    from itertools import count
+    numbers = count(1)
+    monkeypatch.setitem(servers.PREAMBLES, "imap-hiccup",
+                        lambda sock: servers._silent(sock) if next(numbers) == 20 else servers._imap(sock))
+    with serve(*leaf, mode="imap-hiccup") as srv:
+        target = Target("imap", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target], ScanSettings(
+            interval_s=0, network_timeout_s=1, network_max_retries=retries, allow_private=True)))
+    assert any(not o.determined for o in obs) is lost
+
+
 def test_at_most_three_addresses_are_tried_and_the_gap_names_them(monkeypatch, connected):
     system = SystemResolver(monkeypatch, {"www.example.com.": [f"127.0.0.{i}" for i in range(2, 7)]})
     target = Target("tls", "www.example.com", free_port())
@@ -341,7 +400,7 @@ def test_server_without_tls13_reports_no_pq_group():                  # Review F
 
 
 def test_group_command_error_is_undetermined():                       # Review Focus 2
-    attempt = SimpleNamespace(status=ScanCommandAttemptStatusEnum.ERROR, result=None,
+    attempt = SimpleNamespace(status=ScanCommandAttemptStatusEnum.ERROR, result=None, error_trace=None,
                               error_reason=ScanCommandErrorReasonEnum.CONNECTIVITY_ISSUE)
     (obs,) = group_observations(attempt, TARGET, T0)
     assert obs.kind is AssetKind.TLS_GROUP and obs.determined is False
