@@ -348,10 +348,11 @@ class TlsCollector:
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
         try:
-            addresses = resolve_absolute(target.host)  # the only lookup: nothing else may be contacted
+            # The only lookup: nothing else may be contacted.
+            addresses = resolve_absolute(target.host, allow_private=ctx.settings.allow_private)
         except NameResolutionError as exc:
             return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
-                                 f"DNS resolution failed: {exc}", ctx.now())]
+                                 exc.cause, ctx.now())]
         failures = []
         for address in addresses[:MAX_ADDRESSES]:
             result = self._scan(target, address, ctx.settings)

@@ -38,7 +38,7 @@ class _AbsoluteNameConnection(http.client.HTTPSConnection):
         if self._tunnel_host is not None:  # `host` is then the proxy
             return socket.create_connection(address, timeout, source_address)
         error: OSError | None = None
-        for ip in resolve_absolute(host):
+        for ip in resolve_absolute(host, allow_private=True):  # not a name of the client: the network decides
             try:
                 return socket.create_connection((ip, port), timeout, source_address)
             except OSError as exc:

@@ -29,7 +29,7 @@ from helpers.factories import T0, make_ctx
 from helpers.servers import free_port, serve
 from helpers.sysresolver import SystemResolver
 
-FAST = ScanSettings(interval_s=0, network_timeout_s=1, network_max_retries=0)
+FAST = ScanSettings(interval_s=0, network_timeout_s=1, network_max_retries=0, allow_private=True)
 
 
 @pytest.fixture(scope="module")
@@ -164,6 +164,17 @@ def test_search_domain_never_redirects_a_scan(leaf, monkeypatch, kind):
         target = Target(kind, "dead.example.com", srv.port)
         (obs,) = TlsCollector().collect(target, make_ctx([target]))
     assert srv.connections == 0 and obs.determined is False
+
+
+@pytest.mark.parametrize("kind", ["tls", "smtp", "imap"])
+def test_name_that_leads_to_the_local_network_is_not_contacted(leaf, monkeypatch, connected, kind):
+    SystemResolver(monkeypatch, {"intranet.example.com.": ["127.0.0.1"]})
+    with serve(*leaf, mode=kind) as srv:
+        target = Target(kind, "intranet.example.com", srv.port)
+        (gap,) = TlsCollector().collect(target, make_ctx([target], ScanSettings(interval_s=0)))
+    assert connected == [] and srv.connections == 0
+    assert gap.kind is AssetKind.SERVICE and not gap.determined
+    assert gap.attributes["reason"] == "non-public address refused: intranet.example.com: 127.0.0.1"
 
 
 @pytest.mark.parametrize("kind", ["tls", "smtp", "imap"])

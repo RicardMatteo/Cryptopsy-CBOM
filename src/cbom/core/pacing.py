@@ -9,6 +9,7 @@ class ScanSettings:
     interval_s: float = 2.0
     network_timeout_s: int = 5
     network_max_retries: int = 1
+    allow_private: bool = False  # connect to names that lead to non-public addresses
 
 
 class Pacer:

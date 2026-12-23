@@ -36,6 +36,8 @@ _COLLECTORS = {"dns.dane": "DANE", "dns.dnssec": "DNSSEC", "dns.dkim": "DKIM", "
 # Beginning of a reason -> explanation. The first match wins.
 _REASONS = (
     ("DNS resolution failed", "Le nom de la cible n'a pas pu être traduit en adresse."),
+    ("non-public address refused", "Le nom de la cible mène à une adresse interne ou réservée : l'outil ne l'a pas "
+                                   "contactée."),
     ("scan command error", "Le test a échoué avant de donner un résultat."),
     ("TLS handshake timed out for ", "Le serveur n'a pas répondu à certaines propositions dans le délai prévu : "
                                      "impossible de dire s'il les accepte."),

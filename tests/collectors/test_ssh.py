@@ -75,6 +75,19 @@ class FakeTransport:
         return [c[3] for c in self.calls if c[0] == "fetch"]
 
 
+def test_name_that_leads_to_the_local_network_is_not_contacted(monkeypatch):
+    from types import SimpleNamespace
+    from cbom.core.pacing import ScanSettings
+    from helpers.sysresolver import SystemResolver
+
+    def forbidden(*args):
+        raise AssertionError("connected")
+    SystemResolver(monkeypatch, {f"{TARGET.host}.": ["192.168.1.1"]})
+    (gap,) = SshCollector(SimpleNamespace(hello=forbidden, fetch_host_key=forbidden)).collect(
+        TARGET, make_ctx([TARGET], ScanSettings(interval_s=0)))
+    assert gap.attributes["reason"] == f"non-public address refused: {TARGET.host}: 192.168.1.1"
+
+
 @pytest.fixture
 def addresses(monkeypatch):
     """resolve_absolute replaced; set `.value` to the addresses or an exception."""
@@ -82,7 +95,7 @@ def addresses(monkeypatch):
         value = ("192.0.2.1",)
         calls: list[str] = []
 
-    def fake(host):
+    def fake(host, *, allow_private):
         Resolved.calls.append(host)
         if isinstance(Resolved.value, Exception):
             raise Resolved.value

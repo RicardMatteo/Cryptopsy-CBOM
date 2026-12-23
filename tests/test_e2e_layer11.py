@@ -48,7 +48,7 @@ def leaf(tmp_path_factory):
 def offline(monkeypatch):
     fetched = []
     monkeypatch.setattr("cbom.cli.DnsPythonResolver", lambda **kw: FakeResolver(TABLE))
-    def fetch(domain, timeout_s):
+    def fetch(domain, timeout_s, *, allow_private):
         fetched.append(domain)
         return FetchedPolicy(POLICY, framed=True)
     monkeypatch.setattr("cbom.cli.fetch_mta_sts_policy", fetch)

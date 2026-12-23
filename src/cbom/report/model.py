@@ -339,7 +339,7 @@ def _declared(targets_text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(scope, targets) of the targets file stored with the run. A file that cannot be parsed as a whole keeps
     every line that can: one bad line must not hide the other targets."""
     try:
-        parsed = parse_targets_file(targets_text, kinds=_TARGET_KINDS)
+        parsed = parse_targets_file(targets_text, kinds=_TARGET_KINDS, any_scope=True)
         return parsed.scope, tuple(t.uri for t in parsed.targets)
     except TargetsFileError:
         pass
@@ -351,7 +351,7 @@ def _declared(targets_text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         if words[0] == "scope":
             continue
         try:
-            parsed = parse_targets_file(header + " ".join(words), kinds=_TARGET_KINDS)
+            parsed = parse_targets_file(header + " ".join(words), kinds=_TARGET_KINDS, any_scope=True)
         except TargetsFileError:
             continue
         targets |= dict.fromkeys(t.uri for t in parsed.targets)

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -106,6 +107,10 @@ class ObservationStore:
     """Append-only SQLite store of raw observations, grouped by run."""
 
     def __init__(self, path: Path) -> None:
+        if not path.exists():
+            # Raw client data: for its owner only. SQLite gives its journal the permissions of the database.
+            with suppress(OSError):  # SQLite reports the same problem, as a database error
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
         self._con = sqlite3.connect(path)
         try:
             # One transaction: an older database is upgraded whole or left as it was.

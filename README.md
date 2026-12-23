@@ -17,6 +17,10 @@ Ce que l'outil ne fait pas : pas de score de risque, pas d'analyse de conformit�
 
 Résolution des noms : pour toute connexion active (TLS, STARTTLS, SSH, politique MTA-STS), seul le nom absolu (`www.example.com.`) est résolu, une fois, puis l'outil ne se connecte qu'aux adresses obtenues. Si la première ne répond pas à la connexion (refus, délai dépassé), le scan TLS essaie les suivantes, trois au plus, chacune avec le délai `--timeout` ; une seule est inventoriée, notée dans `cbom:tls:address`. Si aucune ne répond, la raison cite les adresses essayées. Pour SSH, la règle est la même (trois adresses au plus) : dès qu'une adresse a répondu, toutes les connexions suivantes vers cette cible, lecture des clés d'hôte comprise, vont à cette adresse. Les domaines `search` de `/etc/resolv.conf` ne sont donc jamais appliqués : un nom approuvé mais mort donne `DNS resolution failed`, jamais une connexion à un autre hôte. Conséquence pour `/etc/hosts` : c'est le résolveur du système qui décide. systemd-resolved en tient compte, mais la glibc seule (`hosts: files dns`) n'y trouve pas un nom absolu. Ne pas compter dessus pour rediriger une cible. `localhost` désigne toujours la boucle locale.
 
+Adresses internes : un enregistrement DNS du client peut mener à une adresse privée, qui désignerait alors une machine du réseau d'où part le scan. Les adresses non publiques (privées, boucle locale, lien local, réservées, multicast) sont donc écartées. Un nom qui n'en a pas d'autre n'est pas contacté : la raison est `non-public address refused: <nom>: <adresses>`. Pour scanner volontairement un réseau interne, ajouter `--allow-private`. `localhost` et une adresse IP écrite telle quelle dans le fichier de cibles sont acceptés sans cette option.
+
+Volume : une cible `tls`, `smtp` ou `imap` coûte environ 650 connexions, l'une après l'autre (une par suite de chiffrement et par version de TLS, une par groupe d'échange de clés). Un pare-feu, une sonde de détection ou l'anti-abus d'un serveur de messagerie peut réagir : prévenir l'équipe du client avant le scan. Le coût d'une cible `ssh` est donné plus bas.
+
 Proxy : seule la recherche crt.sh de `discover` utilise le proxy de l'environnement (`https_proxy`, `no_proxy`) ; c'est alors lui qui résout `crt.sh`. Sans proxy, `crt.sh` est aussi résolu par son nom absolu. Les connexions vers les cibles ne passent jamais par un proxy.
 
 ## Installation
@@ -42,6 +46,8 @@ Plusieurs domaines possibles. Options : `--no-subdomains` (pas de recherche crt.
 
 Wildcard DNS : `discover` résout un libellé aléatoire sous chaque domaine (deux requêtes DNS passives, A et AAAA). S'il répond, un avertissement est émis (tout nom résout, les noms crt.sh peuvent être morts) et les noms qui pointent vers la même adresse que ce libellé reçoivent la mention `# crt.sh, same address as wildcard`. Ils restent proposés (des services réels partagent souvent cette adresse) : à vérifier avant le scan.
 
+Hôtes de tiers : un nom du client peut être un alias (CNAME) vers un hébergeur, un CDN ou un service en ligne. La ligne est alors écrite en commentaire, avec `alias of third-party host <nom>`, et un avertissement en donne le nombre. C'est souvent le cas du site principal : décommenter la ligne si l'autorisation couvre aussi cet hébergement. Un nom qui pointe directement vers l'adresse d'un tiers, sans CNAME, n'est pas détecté. Les noms qui ne mènent qu'à des adresses non publiques sont aussi en commentaire.
+
 ### 2. Relecture du fichier de cibles
 
 Seules les lignes non commentées sont scannées. Retirer ou commenter ce qui n'est pas autorisé.
@@ -60,7 +66,7 @@ ssh bastion.example.com:22     # declared
 # smtp mx.provider.example:25  # third-party host outside scope (MX example.com)
 ```
 
-- `scope <domaine>` : obligatoire, une ou plusieurs lignes. Toute cible hors de ces domaines (ou sous-domaines) fait refuser le fichier.
+- `scope <domaine>` : obligatoire, une ou plusieurs lignes. Toute cible hors de ces domaines (ou sous-domaines) fait refuser le fichier. Un suffixe public (`com`, `gouv.fr`, `github.io`, d'après la Public Suffix List) est refusé, car il couvrirait des propriétaires sans rapport ; pour un site hébergé sous un tel suffixe, donner son nom complet (`client.github.io`). La même règle vaut pour `discover`.
 - `dns <hôte>` : DNSSEC, DKIM, SPF/DMARC, MTA-STS. Pas de port.
 - `tls <hôte>:<port>`, `smtp <hôte>:<port>`, `imap <hôte>:<port>` : port obligatoire. TLS direct pour `tls`, STARTTLS pour `smtp` et `imap`. DANE est aussi interrogé sur ces cibles.
 - `ssh <hôte>:<port>` : version du protocole, algorithmes proposés et clés d'hôte, sans authentification. Port obligatoire.
@@ -78,6 +84,7 @@ cbom scan targets.txt --db client.sqlite --output cbom.json
 
 - `--interval` : secondes entre deux cibles, de 0 à 3600 (défaut 2).
 - `--timeout` : délai réseau en secondes, entier de 1 à 300 (défaut 5).
+- `--allow-private` : scanner aussi les noms qui mènent à des adresses non publiques (voir « Adresses internes »).
 - Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
 - Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles. U et P comptent des observations parmi les N. S'il reste des cibles non terminées, elles sont comptées à part : `N observations (U undetermined), M targets not completed -> cbom.json`.
 
@@ -189,6 +196,8 @@ jq -r '.components[] | select(any(.properties[]?; .name=="cbom:dane:dnssec")) | 
 ```
 
 ## Confidentialité
+
+Les fichiers créés (base, cibles, CBOM, rapport) ne sont lisibles que par leur propriétaire (mode 0600). Un fichier existant garde ses permissions : pour une base créée par une version antérieure, faire `chmod 600`.
 
 Le fichier `.sqlite` contient les données brutes collectées chez le client (chaînes de certificats, enregistrements DNS, réponses des serveurs). Il reste en local, n'est jamais livré et ne se commite pas. Seul le CBOM exporté peut être transmis, après relecture.
 

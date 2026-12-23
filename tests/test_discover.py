@@ -5,8 +5,8 @@ from helpers.factories import KINDS, T0
 from helpers.fakes import FakeResolver, ok
 
 RESOLVER = FakeResolver({
-    ("example.com", "A"): ok("192.0.2.10"), ("www.example.com", "A"): ok("192.0.2.10"),
-    ("api.example.com", "AAAA"): ok("2001:db8::1"),
+    ("example.com", "A"): ok("8.8.4.10"), ("www.example.com", "A"): ok("8.8.4.10"),
+    ("api.example.com", "AAAA"): ok("2001:4860::1"),
     ("example.com", "MX"): ok("mx1.example.com", "aspmx.l.google.com"),
     ("_imap._tcp.example.com", "SRV"): ok("imap.example.com:143")})
 CT = lambda domain: CtResult(frozenset({"www.example.com", "api.example.com", "old.example.com", "*.example.com"}), None)
@@ -88,7 +88,7 @@ def test_ct_line_separator_injection_cannot_add_scope_or_targets(sep):
 
 
 def test_mta_sts_policy_host_is_proposed_when_it_resolves():
-    resolver = FakeResolver({("example.com", "A"): ok("192.0.2.10"), ("mta-sts.example.com", "A"): ok("192.0.2.20")})
+    resolver = FakeResolver({("example.com", "A"): ok("8.8.4.10"), ("mta-sts.example.com", "A"): ok("8.8.4.20")})
     result = discover(["example.com"], resolver=resolver, ct_lookup=CT, include_subdomains=False)
     c = by_host(result, "mta-sts.example.com", "tls")
     assert c.proposed and c.port == 443 and c.origin == "MTA-STS example.com"
@@ -101,16 +101,48 @@ def test_unresolved_mta_sts_host_is_not_listed():
     assert "mta-sts.example.com" not in {c.host for c in result.candidates}
 
 
+def _alias(address, canonical):
+    from cbom.net.dns import DnsAnswer, DnsStatus
+    return DnsAnswer(DnsStatus.OK, (address,), canonical_name=canonical)
+
+
+def test_alias_of_a_third_party_is_left_for_the_reviewer():
+    resolver = FakeResolver({
+        ("example.com", "A"): ok("8.8.4.10"), ("www.example.com", "A"): _alias("8.8.4.11", "example.cdn.example.net"),
+        ("mta-sts.example.com", "AAAA"): _alias("2001:4860::1", "policy.host.example.org"),
+        ("api.example.com", "A"): _alias("8.8.4.12", "lb.example.com")})
+    ct = lambda domain: CtResult(frozenset({"www.example.com", "api.example.com"}), None)
+    result = discover(["example.com"], resolver=resolver, ct_lookup=ct)
+    www, sts, api = (by_host(result, f"{h}.example.com", "tls") for h in ("www", "mta-sts", "api"))
+    assert not www.proposed and www.reason == "alias of third-party host example.cdn.example.net"
+    assert not sts.proposed and sts.reason == "alias of third-party host policy.host.example.org"
+    assert api.proposed  # an alias inside the scope
+    assert [w for w in result.warnings if w.startswith("2 names lead to third-party hosts")]
+    text = render_targets_file(result, T0)
+    assert "# tls www.example.com:443  # alias of third-party host example.cdn.example.net (crt.sh)" in text
+    assert {t.host for t in parse_targets_file(text, kinds=KINDS).targets} == {"example.com", "api.example.com"}
+
+
+def test_name_on_a_non_public_address_is_not_proposed():
+    resolver = FakeResolver({("example.com", "A"): ok("8.8.4.10"), ("vpn.example.com", "A"): ok("10.0.0.5"),
+                             ("both.example.com", "A"): ok("10.0.0.6", "8.8.4.11")})
+    ct = lambda domain: CtResult(frozenset({"vpn.example.com", "both.example.com"}), None)
+    result = discover(["example.com"], resolver=resolver, ct_lookup=ct)
+    vpn = by_host(result, "vpn.example.com", "tls")
+    assert not vpn.proposed and "10.0.0.5" in vpn.reason and "--allow-private" in vpn.reason
+    assert by_host(result, "both.example.com", "tls").proposed
+
+
 # --- wildcard DNS detection ---
 
 WILD_LABEL = lambda: "cbom-probe-test"
 WILD_TABLE = {
-    ("example.com", "A"): ok("192.0.2.10"),
-    ("cbom-probe-test.example.com", "A"): ok("192.0.2.99"),
-    ("www.example.com", "A"): ok("192.0.2.99"),
-    ("api.example.com", "A"): ok("192.0.2.50"),
-    ("old.example.com", "A"): ok("192.0.2.99"),
-    ("mta-sts.example.com", "A"): ok("192.0.2.99"),
+    ("example.com", "A"): ok("8.8.4.10"),
+    ("cbom-probe-test.example.com", "A"): ok("8.8.4.99"),
+    ("www.example.com", "A"): ok("8.8.4.99"),
+    ("api.example.com", "A"): ok("8.8.4.50"),
+    ("old.example.com", "A"): ok("8.8.4.99"),
+    ("mta-sts.example.com", "A"): ok("8.8.4.99"),
 }
 WILD_CT = lambda domain: CtResult(frozenset({"www.example.com", "api.example.com"}), None)
 
@@ -188,16 +220,16 @@ def _nested(table, ct_names):
 
 
 def test_nested_domain_without_wildcard_is_not_marked_by_parent_wildcard():
-    table = {("cbom-probe-test.example.com", "A"): ok("192.0.2.99"),
-             ("app.sub.example.com", "A"): ok("192.0.2.99"), ("www.example.com", "A"): ok("192.0.2.99")}
+    table = {("cbom-probe-test.example.com", "A"): ok("8.8.4.99"),
+             ("app.sub.example.com", "A"): ok("8.8.4.99"), ("www.example.com", "A"): ok("8.8.4.99")}
     result = _nested(table, {"app.sub.example.com", "www.example.com"})
     assert by_host(result, "app.sub.example.com", "tls").origin == "crt.sh"
     assert by_host(result, "www.example.com", "tls").origin == "crt.sh, same address as wildcard"
 
 
 def test_nested_domain_wildcard_only_on_sub():
-    table = {("cbom-probe-test.sub.example.com", "A"): ok("192.0.2.77"),
-             ("app.sub.example.com", "A"): ok("192.0.2.77"), ("www.example.com", "A"): ok("192.0.2.77")}
+    table = {("cbom-probe-test.sub.example.com", "A"): ok("8.8.4.77"),
+             ("app.sub.example.com", "A"): ok("8.8.4.77"), ("www.example.com", "A"): ok("8.8.4.77")}
     result = _nested(table, {"app.sub.example.com", "www.example.com"})
     assert by_host(result, "app.sub.example.com", "tls").origin == "crt.sh, same address as wildcard"
     assert by_host(result, "www.example.com", "tls").origin == "crt.sh"
@@ -207,7 +239,7 @@ def test_probe_partial_error_warns_and_does_not_mark():
     for ok_type, err_type in (("A", "AAAA"), ("AAAA", "A")):
         table = dict(WILD_TABLE)
         del table[("cbom-probe-test.example.com", "A")]
-        table[("cbom-probe-test.example.com", ok_type)] = ok("192.0.2.99")
+        table[("cbom-probe-test.example.com", ok_type)] = ok("8.8.4.99")
         table[("cbom-probe-test.example.com", err_type)] = _err()
         result = wild(table)
         assert by_host(result, "www.example.com", "tls").origin == "crt.sh"

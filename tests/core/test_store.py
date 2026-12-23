@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from datetime import timedelta
 
@@ -14,6 +15,19 @@ def test_round_trip(tmp_path):
     obs = make_observation(attributes={"cipher_suites": [{"name": "TLS_AES_128_GCM_SHA256"}]})
     store.append(run.run_id, obs)
     assert store.observations(run.run_id) == [obs]
+
+
+def test_new_database_is_for_its_owner_only(tmp_path):
+    path = tmp_path / "m.sqlite"
+    old = os.umask(0o022)
+    try:
+        ObservationStore(path).close()
+        assert path.stat().st_mode & 0o777 == 0o600
+        path.chmod(0o640)  # chosen by the user: kept
+        ObservationStore(path).close()
+    finally:
+        os.umask(old)
+    assert path.stat().st_mode & 0o777 == 0o640
 
 
 def test_runs_persist_and_are_isolated(tmp_path):

@@ -73,6 +73,11 @@ def test_header():
     assert "terminé" in result.status_text and "Non vérifié" not in result.status_text
 
 
+def test_a_scope_refused_today_does_not_hide_the_targets_of_an_older_run():
+    result = report(run=RunInfo("ab" * 16, T0, "scope com\ntls a.example.com:443\n"))
+    assert result.scope == ("com",) and result.pqc.unknown == ("tls://a.example.com:443",)
+
+
 def test_unreadable_targets_text_keeps_the_scope():
     result = report(run=RunInfo("ab" * 16, T0, "scope Example.com.\nodd line of text\nscope\n"))
     assert result.scope == ("example.com",)

@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from cbom.collectors.dane import DaneCollector
@@ -19,7 +20,8 @@ from cbom.core.collector import Collector, CollectorContext, kinds_of
 from cbom.core.model import Observation
 from cbom.core.pacing import Pacer, ScanSettings
 from cbom.core.runner import run_scan
-from cbom.core.scope import ScopeGuard, TargetsFileError, is_valid_host, normalize_host, parse_targets_file
+from cbom.core.scope import (
+    ScopeGuard, TargetsFileError, is_public_suffix, is_valid_host, normalize_host, parse_targets_file)
 from cbom.core.store import ObservationStore, RunInfo, RunState, RunStatus
 from cbom.discover import discover, render_targets_file
 from cbom.export.cyclonedx import build_bom, to_json
@@ -45,7 +47,7 @@ def build_collectors(settings: ScanSettings, scope: Sequence[str] = ()) -> list[
         DnssecCollector(r),
         DkimCollector(r),
         DaneCollector(r, scope),
-        MtaStsCollector(r, fetch_mta_sts_policy),
+        MtaStsCollector(r, partial(fetch_mta_sts_policy, allow_private=settings.allow_private)),
         SshCollector(),
     ]
 
@@ -106,6 +108,10 @@ def _discover(args: argparse.Namespace) -> int:
         if not is_valid_host(normalize_host(domain)):
             print(f"error: invalid domain '{domain}'", file=sys.stderr)
             return EXIT_INPUT
+        if is_public_suffix(normalize_host(domain)):
+            print(f"error: '{domain}' is a public suffix, shared by unrelated owners: give the domains of the client",
+                  file=sys.stderr)
+            return EXIT_INPUT
     if (message := output_error(args.output)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
@@ -130,7 +136,7 @@ def _scan(args: argparse.Namespace) -> int:
     if (message := path_error("database", args.db) or output_error(args.output, args.targets, args.db)):
         print(message, file=sys.stderr)
         return EXIT_INPUT
-    settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout)
+    settings = ScanSettings(interval_s=args.interval, network_timeout_s=args.timeout, allow_private=args.allow_private)
     try:
         text = args.targets.read_text(encoding="utf-8")
     except OSError as err:
@@ -254,6 +260,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="seconds between targets, 0 to 3600 (default 2)")
     p.add_argument("--timeout", type=_between(int, 1, 300), default=5,
                    help="network timeout in seconds, 1 to 300 (default 5)")
+    p.add_argument("--allow-private", action="store_true",
+                   help="also scan names that lead to private, loopback or reserved addresses")
     p.set_defaults(func=_scan)
 
     p = sub.add_parser("export", help="regenerate the CBOM from stored observations")

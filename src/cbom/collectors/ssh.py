@@ -247,9 +247,10 @@ class SshCollector:
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
         try:
-            addresses = resolve_absolute(target.host)  # the only lookup: nothing else may be contacted
+            # The only lookup: nothing else may be contacted.
+            addresses = resolve_absolute(target.host, allow_private=ctx.settings.allow_private)
         except NameResolutionError as exc:
-            return [self._service_gap(target, f"DNS resolution failed: {exc}", ctx)]
+            return [self._service_gap(target, exc.cause, ctx)]
         settings = ctx.settings
         timeout_s = settings.network_timeout_s
         connections = _Connections(self._sleep, min(PAUSE_S, settings.interval_s), settings.network_max_retries)

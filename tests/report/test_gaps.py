@@ -41,6 +41,7 @@ def gap(kind, key, reason="DNS error: timeout", target=DNS, source="test", detai
      "n'accepte que SSL 2.0"),
     ("connectivity error: connection timed out", "dans le délai"),
     ("scan command error: BUG_IN_SSLYZE", "Le test a échoué"),
+    ("non-public address refused: a.example.com: 10.0.0.1", "interne ou réservée"),
     ("certificate could not be read by the scanner", "n'a pas pu être lu"),
     ("unreadable leaf certificate: bad", "n'a pas pu être lu"),
     ("unsupported public key type X (leaf certificate)", "type de clé"),

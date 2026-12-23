@@ -27,6 +27,7 @@ nassl==7.0.0
 packageurl-python==0.17.6
 packaging==26.4
 pluggy==1.7.0
+publicsuffixlist==1.1.2.20261214
 py-serializable==2.2.0
 pycparser==3.12
 pydantic==2.14.4

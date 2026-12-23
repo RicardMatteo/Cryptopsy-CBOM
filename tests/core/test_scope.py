@@ -41,6 +41,20 @@ def test_file_without_scope_is_rejected():
         parse_targets_file("tls www.example.com:443\n", kinds=KINDS)
     assert str(err.value) == "no scope line" and err.value.line_no is None
 
+@pytest.mark.parametrize("scope", ["com", "co.uk", "GOUV.fr.", "github.io", "corp"])
+def test_public_suffix_is_no_scope(scope):
+    text = f"scope example.com\nscope {scope}\ntls www.example.com:443\n"
+    with pytest.raises(TargetsFileError, match="public suffix") as err:
+        parse_targets_file(text, kinds=KINDS)
+    assert err.value.line_no == 2
+    assert len(parse_targets_file(text, kinds=KINDS, any_scope=True).scope) == 2  # a scan already done
+
+
+@pytest.mark.parametrize("scope", ["example.co.uk", "client.github.io", "localhost", "127.0.0.1", "xn--bcher-kva.example"])
+def test_owned_domain_is_a_scope(scope):
+    assert parse_targets_file(f"scope {scope}\ntls {scope}:443\n", kinds=KINDS).scope == (scope,)
+
+
 def test_in_scope_is_label_based():
     assert in_scope("a.b.example.com", ["example.com"])
     assert in_scope("example.com", ["example.com"])

@@ -72,10 +72,11 @@ def write_output(path: Path, text: str) -> None:
 
 
 def _replace(path: Path, text: str) -> None:
+    """A new file is for its owner only; an existing one keeps the permissions it was given."""
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
     temporary = path.with_name(f".cbom-{secrets.token_hex(8)}.tmp")
     try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with open(descriptor, "w", encoding="utf-8") as file:
             if mode is not None:
                 os.fchmod(descriptor, mode)
