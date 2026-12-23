@@ -25,7 +25,7 @@ def _objects(places: Sequence[Place]) -> list[tuple[str, str, bool, list[str]]]:
     return [(*key, targets) for key, targets in groups.items()]
 
 
-_PROTOCOLS = {"tls": "TLS", "smtp": "SMTP avec STARTTLS", "imap": "IMAP avec STARTTLS"}
+_PROTOCOLS = {"tls": "TLS", "smtp": "SMTP avec STARTTLS", "imap": "IMAP avec STARTTLS", "ssh": "SSH"}
 _ORDER = (*_PROTOCOLS, "dns")
 
 

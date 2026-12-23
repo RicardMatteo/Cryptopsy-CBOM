@@ -14,7 +14,8 @@ A, B, C = (f"tls://{x}.example.com:443" for x in "abc")
 DNS = "dns://example.com"
 TEXT = "scope example.com\nscope example.org  # second\n"
 RUN = RunInfo("ab" * 16, T0, TEXT)
-TABLES = ("certificats", "cles", "protocoles", "groupes", "dnssec", "dkim", "spf", "dmarc", "dane", "mta-sts")
+TABLES = ("certificats", "cles", "protocoles", "groupes", "ssh-serveurs", "ssh-algorithmes", "ssh-cles", "dnssec",
+          "dkim", "spf", "dmarc", "dane", "mta-sts")
 
 
 def obs(kind, key, target=A, **attributes):
@@ -70,6 +71,11 @@ def test_header():
     assert (result.run_id, result.target_count, result.rules_version) == ("ab" * 16, 1, RULES_VERSION)
     assert len(result.method) == 3 and all(title and text for title, text in result.method)
     assert "terminé" in result.status_text and "Non vérifié" not in result.status_text
+
+
+def test_a_scope_refused_today_does_not_hide_the_targets_of_an_older_run():
+    result = report(run=RunInfo("ab" * 16, T0, "scope com\ntls a.example.com:443\n"))
+    assert result.scope == ("com",) and result.pqc.unknown == ("tls://a.example.com:443",)
 
 
 def test_unreadable_targets_text_keeps_the_scope():
@@ -246,8 +252,9 @@ def test_several_records_are_separate_lines_of_one_cell():
     assert table(result, "dnssec").rows[0][2] == ("1 13 2 cd", "2 13 2 ab")
 
 
-@pytest.mark.parametrize("bad", ["tls a.example.com", "ssh a.example.com:22", "tls b.example.org:443",
-                                 "tls a.example.com:99999", "smtp a.example.com:25 extra", "scope"])
+@pytest.mark.parametrize("bad", ["tls a.example.com", "ssh a.example.com", "tls b.example.org:443",
+                                 "tls a.example.com:99999", "smtp a.example.com:25 extra", "scope",
+                                 "ftp a.example.com:21"])
 def test_one_unreadable_target_line_keeps_the_others(bad):
     from cbom.report.model import _declared
     text = f"scope example.com\ntls a.example.com:443\n{bad}\ndns example.com  # domain\n"
@@ -260,6 +267,10 @@ def _named(control: str) -> set[str] | None:
         return None
     if control == "Service TLS":
         return {"Versions de TLS", "Certificats", "Échange de clés"}
+    if control == "Service SSH":
+        return {"Version SSH", "Algorithmes SSH", "Clés d'hôte SSH"}
+    if control.endswith("SSH"):
+        return {{"Clé d'hôte SSH": "Clés d'hôte SSH"}.get(control, control)}
     if control.startswith(("TLS ", "SSL ", "Version")):
         return {"Versions de TLS"}
     named = {"Certificat": "Certificats", "SPF": "SPF et DMARC", "DMARC": "SPF et DMARC", "TLS-RPT": "MTA-STS",
@@ -276,6 +287,15 @@ SCENARIOS = {
     "missing target": ([group()], RunState(RunStatus.INCOMPLETE, 3, (B, DNS))),
     "unknown run": ([group()], RunState(RunStatus.UNKNOWN)),
     "partial row": ([zone(ds=None, gaps=["dnssec:ds_status: DNS error: timeout"])], None),
+    "unreachable ssh server": ([gap(AssetKind.SERVICE, "service:ssh://s1.example.com:22", "ssh://s1.example.com:22",
+                                    "ssh connection failed: x")], None),
+    "ssh collector error": ([undetermined(AssetKind.COLLECTOR_ERROR, "e", "ssh://s1.example.com:22", "ssh",
+                                          "ssh failed: RuntimeError: x", T0)], None),
+    "ssh server only": ([obs(AssetKind.SSH_SERVER, "ssh-server:s1.example.com:22", "ssh://s1.example.com:22",
+                             protocol_version="2.0")], None),
+    "truncated ssh list": ([obs(AssetKind.SSH_SERVER, "ssh-server:s1.example.com:22", "ssh://s1.example.com:22",
+                                protocol_version="2.0", gaps=["kexinit: host_key list truncated at 128 names"])],
+                           None),
 }
 
 
@@ -306,3 +326,155 @@ def test_the_header_counts_in_controls_like_the_summary():
                     obs(AssetKind.DANE, "dane:b", B, present=False))
     assert "4 contrôles sur 8 n'ont pas pu être vérifiés" in result.status_text
     assert "élément" not in result.status_text
+
+
+S1, S2, S3 = (f"ssh://{x}.example.com:22" for x in ("s1", "s2", "s3"))
+
+
+def ssh_server(target, **kw):
+    host = target.partition("://")[2]
+    attributes = dict(endpoint=host, address="192.0.2.7", banner="SSH-2.0-OpenSSH_9.9", protocol_version="2.0",
+                      software="OpenSSH_9.9", comments="", kexinit={"kex": []}, extensions=[])
+    return obs(AssetKind.SSH_SERVER, f"ssh-server:{host}", target, **{**attributes, **kw})
+
+
+def ssh_alg(target, name, roles=("kex",), **kw):
+    host = target.partition("://")[2]
+    return obs(AssetKind.SSH_ALGORITHM, f"ssh-alg:{host}:{name}", target, name=name, roles=list(roles), **kw)
+
+
+def ssh_key(target, key_type="ssh-ed25519", **kw):
+    host = target.partition("://")[2]
+    attributes = dict(type=key_type, announced=[key_type], algorithm="Ed25519", fingerprint_sha256="SHA256:abc",
+                      kex_used="curve25519-sha256")
+    return obs(AssetKind.SSH_HOST_KEY, f"ssh-hostkey:{host}:{key_type}", target, **{**attributes, **kw})
+
+
+def test_ssh_targets_in_pqc_lists():
+    result = report(group(),
+                    ssh_server(S1), ssh_alg(S1, "mlkem768x25519-sha256", pqc="hybrid"),
+                    ssh_alg(S1, "curve25519-sha256", pqc="none"),
+                    ssh_server(S2), ssh_alg(S2, "curve25519-sha256", pqc="none"),
+                    ssh_server(S3), ssh_alg(S3, "curve25519-sha256", pqc="none"),
+                    ssh_alg(S3, "odd-kex@example.com", pqc="unknown"))
+    assert result.pqc.hybrid == (S1,)
+    assert result.pqc.none == (S2, A)
+    assert result.pqc.unknown == (S3,)
+
+
+def test_unfinished_ssh_target_is_pqc_unknown():
+    """Review Focus: an interrupted run never turns a missing ssh target into pqc-none."""
+    run = RunInfo("ab" * 16, T0, TEXT + "ssh s1.example.com:22\nssh s2.example.com:22\n")
+    result = report(ssh_server(S1), ssh_alg(S1, "curve25519-sha256", pqc="none"),
+                    state=RunState(RunStatus.INCOMPLETE, 2, (S2,)), run=run)
+    assert result.pqc.unknown == (S2,)
+    assert result.pqc.none == (S1,)
+    assert all(p.target != S2 for f in result.findings for p in f.places)
+    assert {(g.target, g.control) for g in result.gaps if g.target == S2} == {(S2, "Cible entière")}
+    assert {c.control: c.unverified for c in result.coverage}["Version SSH"] == 1
+    interrupted = report(ssh_server(S1), ssh_alg(S1, "curve25519-sha256", pqc="none"),
+                         state=RunState(RunStatus.INCOMPLETE, 2, (S1,)), run=run)
+    assert interrupted.pqc.unknown == (S1, S2) and interrupted.findings == ()
+
+
+def test_unfinished_ssh_target_of_an_unknown_run_is_pqc_unknown():
+    run = RunInfo("ab" * 16, T0, TEXT + "ssh s1.example.com:22\n")
+    result = report(state=RunState(RunStatus.UNKNOWN), run=run)
+    assert result.pqc.unknown == (S1,) and result.findings == ()
+
+
+@pytest.mark.parametrize("bad", ["", "tls a.example.com\n", "ssh nowhere.example.net:22\n"])
+def test_declared_keeps_ssh_lines(bad):
+    from cbom.report.model import _declared
+    text = f"scope example.com\nssh bastion.example.com:22\n{bad}tls a.example.com:443\n"
+    assert _declared(text) == (("example.com",), ("ssh://bastion.example.com:22", "tls://a.example.com:443"))
+
+
+LOOKS = ("Pour chaque serveur SSH déclaré : la version du protocole, les algorithmes proposés (échange de clés, "
+         "clés d'hôte, chiffrements, MAC) et les clés d'hôte, sans jamais s'authentifier.")
+NOT_WITH = ("Les applications mobiles, le JavaScript des sites et le réseau interne ne sont pas couverts, ni "
+            "l'authentification et la configuration interne des serveurs SSH, ni les ports non déclarés.")
+NOT_WITHOUT = ("SSH (aucune cible SSH déclarée), les applications mobiles, le JavaScript des sites et le réseau "
+               "interne ne sont pas couverts.")
+REST_NOT = (" Chaque service est inventorié sur une seule de ses adresses. Les clés DKIM ne sont cherchées que sous "
+            "des noms de sélecteurs courants : d'autres peuvent exister.")
+LOOKS_TLS = ("Pour chaque service déclaré (TLS direct, SMTP et IMAP avec STARTTLS) : les certificats présentés, les "
+             "versions de TLS et les suites acceptées, les groupes d'échange de clés et l'enregistrement DANE. Pour "
+             "chaque domaine déclaré : DNSSEC, DKIM, SPF, DMARC, MTA-STS et TLS-RPT. Seules les cibles approuvées "
+             "avant le scan sont contactées.")
+
+
+def test_method_with_and_without_ssh():
+    without = dict(report(protocol()).method)
+    assert without["Ce que l'outil regarde"] == LOOKS_TLS
+    assert without["Ce que l'outil ne regarde pas"] == NOT_WITHOUT + REST_NOT
+    with_ssh = report(protocol(), ssh_server(S1))
+    assert [title for title, _ in with_ssh.method] == [title for title, _ in report().method]
+    method = dict(with_ssh.method)
+    assert method["Ce que l'outil regarde"] == LOOKS_TLS + " " + LOOKS
+    assert method["Ce que l'outil ne regarde pas"] == NOT_WITH + REST_NOT
+    assert method["Comment lire la confiance"] == without["Comment lire la confiance"]
+
+
+def test_ssh_tables():
+    result = report(ssh_server(S1, comments="Debian-1"), ssh_server(S2, software="dropbear_2022.83"),
+                    ssh_alg(S1, "curve25519-sha256", pqc="none"), ssh_alg(S2, "curve25519-sha256", pqc="none"),
+                    ssh_alg(S1, "mlkem768x25519-sha256", pqc="hybrid"),
+                    ssh_alg(S1, "aes256-gcm@openssh.com", ("cipher",), directions=["c2s", "s2c"]),
+                    ssh_alg(S1, "rsa-sha2-512", ("host-key",)),
+                    ssh_alg(S1, "odd", ("kex",), pqc="unknown"),
+                    ssh_key(S1), ssh_key(S1, "ssh-rsa", announced=["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"],
+                                         algorithm="RSA", size=3072, fingerprint_sha256="SHA256:def"),
+                    ssh_key(S2))
+    assert table(result, "ssh-serveurs").columns == ("Service", "Version", "Logiciel", "Adresse testée")
+    assert table(result, "ssh-serveurs").rows == (
+        (S1, "2.0", "OpenSSH_9.9 Debian-1", "192.0.2.7"), (S2, "2.0", "dropbear_2022.83", "192.0.2.7"))
+    assert table(result, "ssh-algorithmes").columns == ("Algorithme", "Rôles", "Post-quantique", "Vu sur")
+    assert table(result, "ssh-algorithmes").rows == (
+        ("aes256-gcm@openssh.com", "chiffrement", NOT_APPLICABLE_, S1),
+        ("curve25519-sha256", "échange de clés", "non", f"{S1}, {S2}"),
+        ("mlkem768x25519-sha256", "échange de clés", "oui, hybride", S1),
+        ("odd", "échange de clés", UNCHECKED, S1),
+        ("rsa-sha2-512", "clé d'hôte", NOT_APPLICABLE_, S1))
+    assert table(result, "ssh-cles").columns == ("Type", "Clé", "Empreinte SHA-256", "Vu sur")
+    assert table(result, "ssh-cles").rows == (
+        ("rsa-sha2-512, rsa-sha2-256, ssh-rsa", "RSA 3072 bits", "SHA256:def", S1),
+        ("ssh-ed25519", "Ed25519", "SHA256:abc", f"{S1}, {S2}"))
+
+
+NOT_APPLICABLE_ = "sans objet"
+
+
+def test_ssh_tables_say_when_the_check_did_not_succeed():
+    result = report(gap(AssetKind.SERVICE, f"service:{S1}", S1, "ssh connection failed: x"))
+    assert {t.id for t in result.inventory if "n'a pas abouti" in t.empty} == {
+        "ssh-serveurs", "ssh-algorithmes", "ssh-cles"}
+    result = report(ssh_server(S1), ssh_alg(S1, "curve25519-sha256", pqc="none"),
+                    gap(AssetKind.SSH_HOST_KEY, "ssh-hostkey:s1.example.com:22:ssh-rsa", S1, "host key not "
+                        "retrieved: connection refused"))
+    assert {t.id for t in result.inventory if "n'a pas abouti" in t.empty} == {"ssh-cles"}
+
+
+@pytest.mark.parametrize("found, flagged", [
+    ([obs(AssetKind.SSH_SERVER, "ssh-server:s1.example.com:22", S1)], {"ssh-serveurs", "ssh-algorithmes", "ssh-cles"}),
+    ([ssh_server(S1), ssh_alg(S1, "curve25519-sha256", pqc="none")], {"ssh-cles"}),
+    ([gap(AssetKind.SERVICE, f"service:{S1}", S1, "ssh connection failed: x")],
+     {"ssh-serveurs", "ssh-algorithmes", "ssh-cles"}),
+])
+def test_ssh_gaps_flag_only_the_ssh_tables(found, flagged):
+    """Review: "Version SSH" must not flag the TLS table "protocoles"; unverified host keys must flag "ssh-cles"."""
+    run = RunInfo("ab" * 16, T0, "scope example.com\nssh s1.example.com:22\n")
+    result = report(*found, run=run)
+    assert {t.id for t in result.inventory if "n'a pas abouti" in t.empty} == flagged
+
+
+def test_a_gap_of_an_unknown_kind_of_target_still_flags_by_control():
+    result = report(gap(AssetKind.PROTOCOL, "protocol:x:TLSv1.3", "odd://x"))
+    assert "protocoles" in {t.id for t in result.inventory if "n'a pas abouti" in t.empty}
+
+
+def test_ssh_target_with_truncated_kex_list_is_pqc_unknown():
+    result = report(ssh_server(S1, truncated_lists=["kex"], gaps=["kexinit: kex list truncated at 128 names"]),
+                    *(ssh_alg(S1, f"classic-{i}-sha256", pqc="none") for i in range(128)))
+    assert result.pqc.unknown == (S1,) and result.pqc.none == ()
+    assert "pqc-none" not in {f.rule.id for f in result.findings}

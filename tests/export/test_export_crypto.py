@@ -80,6 +80,31 @@ def test_protocol_with_cipher_suites():
     assert props(c)["cbom:tls:starttls"] == ["smtp"]
 
 
+def test_dh_sizes_and_absent_starttls_are_exported():
+    suites = [{"name": "TLS_DHE_A", "openssl_name": "a", "dh_size": 1024},
+              {"name": "TLS_DHE_B", "openssl_name": "b", "dh_size": None}, {"name": "TLS_RSA_C", "openssl_name": "c"}]
+    tls = make_observation(attributes={"endpoint": "a:443", "version": "TLSv1.2", "cipher_suites": suites})
+    mail = make_observation(kind=AssetKind.STARTTLS, key="starttls:smtp://mx:25", target="smtp://mx:25",
+                            attributes={"endpoint": "mx:25", "present": False, "address": "192.0.2.1"})
+    doc = export_doc([tls, mail])
+    assert sorted(props(component(doc, tls.key))["cbom:tls:dh_size"]) == ["TLS_DHE_A 1024", "TLS_DHE_B too-short"]
+    assert props(component(doc, mail.key))["cbom:starttls:present"] == ["false"]
+
+
+def test_pss_signatures_with_different_hashes_are_different_algorithms():
+    seen = []
+    for digest in ("sha1", "sha256"):
+        obs = cert_obs(make_cert(f"{digest}.example.test", key="ec-p256")[0], f"tls://{digest}.example.test:443")
+        obs.attributes["signature_algorithm"] = {
+            "name": f"rsassaPss-{digest}", "oid": "1.2.840.113549.1.1.10", "hash": digest}
+        seen.append(obs)
+    doc = export_doc(seen)
+    for digest in ("sha1", "sha256"):
+        algorithm = component(doc, f"algo:1.2.840.113549.1.1.10:{digest}")
+        assert algorithm["name"] == f"rsassaPss-{digest}"
+        assert algorithm["cryptoProperties"]["oid"] == "1.2.840.113549.1.1.10"
+
+
 def test_protocol_names_the_address_that_was_inventoried():
     attributes = {"endpoint": "www.example.com:443", "version": "TLSv1.2", "cipher_suites": [], "address": "192.0.2.2"}
     seen = make_observation(kind=AssetKind.PROTOCOL, key="p:12", attributes=attributes)

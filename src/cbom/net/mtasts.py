@@ -130,7 +130,7 @@ def _read_body(resp: http.client.HTTPResponse) -> bytes:
     return body
 
 
-def fetch_mta_sts_policy(domain: str, timeout_s: float) -> FetchedPolicy:
+def fetch_mta_sts_policy(domain: str, timeout_s: float, *, allow_private: bool = False) -> FetchedPolicy:
     """Policy text of an approved domain. `timeout_s` bounds each network operation and
     DEADLINE_FACTOR times that the whole exchange. The system resolver cannot be interrupted:
     it keeps its own time limit, and what it used is deducted from the deadline."""
@@ -140,7 +140,8 @@ def fetch_mta_sts_policy(domain: str, timeout_s: float) -> FetchedPolicy:
     deadline = _Deadline(timeout_s)
     conn = None
     try:
-        conn = _PinnedHTTPSConnection(host, _PORT, resolve_absolute(host), deadline)
+        addresses = resolve_absolute(host, allow_private=allow_private)
+        conn = _PinnedHTTPSConnection(host, _PORT, addresses, deadline)
         conn.request("GET", _PATH, headers={"User-Agent": f"cbom/{__version__}", "Connection": "close"})
         with conn.getresponse() as resp:
             if resp.status != 200:
@@ -148,7 +149,7 @@ def fetch_mta_sts_policy(domain: str, timeout_s: float) -> FetchedPolicy:
             framed = resp.chunked or resp.length is not None  # before reading, which changes `length`
             body = _read_body(resp)
     except NameResolutionError as exc:
-        raise PolicyFetchError(f"DNS resolution failed: {exc}") from exc
+        raise PolicyFetchError(exc.cause) from exc
     except http.client.HTTPException as exc:
         raise PolicyFetchError(f"{type(exc).__name__}: {exc}") from exc
     except TimeoutError as exc:

@@ -22,6 +22,7 @@ class Confidence(StrEnum):
 class AssetKind(StrEnum):
     CERTIFICATE = "certificate"
     PROTOCOL = "protocol"
+    STARTTLS = "starttls"
     MAIL_POLICY = "mail-policy"
     SERVICE = "service"
     COLLECTOR_ERROR = "collector-error"
@@ -30,6 +31,9 @@ class AssetKind(StrEnum):
     DNSSEC_KEY = "dnssec-key"
     DKIM_KEY = "dkim-key"
     DANE = "dane"
+    SSH_SERVER = "ssh-server"
+    SSH_ALGORITHM = "ssh-algorithm"
+    SSH_HOST_KEY = "ssh-host-key"
 
 
 def confidence_for(method: Method, *, weak: bool = False) -> Confidence:
@@ -66,7 +70,10 @@ class Observation:
     def partial_gaps(self) -> tuple[str, ...]:
         """What is missing from a determined observation: "<property>: <reason>", set by collectors
         in the `gaps` attribute. Progress, summary and export all rely on this one rule."""
-        return tuple(self.attributes.get("gaps", ())) if self.determined else ()
+        gaps = self.attributes.get("gaps")
+        if not self.determined or gaps is None:
+            return ()
+        return tuple(map(str, gaps)) if isinstance(gaps, (list, tuple)) else (str(gaps),)  # damaged row
 
 
 def undetermined(kind: AssetKind, key: str, target: str, source: str,

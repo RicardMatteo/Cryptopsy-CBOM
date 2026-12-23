@@ -65,10 +65,16 @@ def partial_gaps(o: Observation) -> tuple[str, ...]:
     """The partial gaps of a determined row: those it records, and those its values show."""
     if not o.determined:
         return ()
-    stored = o.attributes.get("gaps")
-    recorded = [] if stored is None else [str(g) for g in stored] if isinstance(stored, list) else [str(stored)]
+    recorded = o.partial_gaps
     properties = {g.partition(": ")[0] for g in recorded}
     return (*recorded, *(g for g in _derived(o) if g.partition(": ")[0] not in properties))
+
+
+def truncated_list(gap: str) -> str | None:
+    """The KEXINIT list a partial gap "kexinit: <list> list truncated at <n> names" of an SSH server speaks of."""
+    prop, _, reason = gap.partition(": ")
+    name, sep, _ = reason.partition(" list truncated at ")
+    return name if prop == "kexinit" and sep and name and " " not in name else None
 
 
 def proves(o: Observation) -> bool:
@@ -82,6 +88,12 @@ def proves(o: Observation) -> bool:
         return text(attrs, "version") is not None
     if o.kind is AssetKind.TLS_GROUP:
         return text(attrs, "pqc") in ("none", "hybrid", "pure")
+    if o.kind is AssetKind.SSH_SERVER:
+        return text(attrs, "protocol_version") is not None
+    if o.kind is AssetKind.SSH_ALGORITHM:
+        return text(attrs, "name") is not None and texts(attrs, "roles") is not None
+    if o.kind is AssetKind.SSH_HOST_KEY:
+        return text(attrs, "algorithm") is not None and text(attrs, "fingerprint_sha256") is not None
     if o.kind is AssetKind.DKIM_KEY:
         return text(attrs, "algorithm") is not None and flag(attrs, "revoked") is not None
     if o.kind in (AssetKind.DNSSEC_ZONE, AssetKind.MAIL_POLICY, AssetKind.DANE):

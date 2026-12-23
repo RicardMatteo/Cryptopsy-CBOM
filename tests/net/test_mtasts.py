@@ -1,3 +1,4 @@
+import functools
 import socket
 import ssl
 import threading
@@ -6,7 +7,7 @@ import time
 import pytest
 
 import cbom.net.mtasts as mtasts
-from cbom.net.mtasts import MtaStsPolicy, PolicyFetchError, fetch_mta_sts_policy, parse_mta_sts_policy
+from cbom.net.mtasts import MtaStsPolicy, PolicyFetchError, parse_mta_sts_policy
 from helpers.certs import make_leaf_pem
 from helpers.https import serve_https
 from helpers.sysresolver import SystemResolver
@@ -14,6 +15,7 @@ from helpers.sysresolver import SystemResolver
 POLICY = ("version: STSv1\r\nmode: enforce\r\nmx: mail.protonmail.ch\r\n"
           "mx: mailsec.protonmail.ch\r\nmax_age: 604800\r\n")
 HOST = "mta-sts.example.com"
+fetch_mta_sts_policy = functools.partial(mtasts.fetch_mta_sts_policy, allow_private=True)  # served on 127.0.0.1
 _create_default_context = ssl.create_default_context  # the fixture patches it
 
 
@@ -93,6 +95,13 @@ def test_search_domain_never_redirects_the_fetch(policy_host):
         with pytest.raises(PolicyFetchError, match="^DNS resolution failed: mta-sts.example.com: "):
             fetch_mta_sts_policy("example.com", 5.0)
     assert srv.resolver.names == [HOST + "."] and srv.connections == 0
+
+
+def test_policy_host_on_a_private_address_is_not_contacted(policy_host):
+    with policy_host(response(POLICY.encode())) as srv:
+        with pytest.raises(PolicyFetchError, match="^non-public address refused: mta-sts.example.com: 127.0.0.1$"):
+            mtasts.fetch_mta_sts_policy("example.com", 5.0)
+    assert srv.connections == 0
 
 
 def test_certificate_is_verified_against_the_original_name(policy_host):

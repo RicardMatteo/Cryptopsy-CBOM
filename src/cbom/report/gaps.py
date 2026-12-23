@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from cbom.core.model import AssetKind, Observation
 from cbom.core.store import RunState, RunStatus
-from cbom.report.values import partial_gaps, policy, text
+from cbom.report.values import partial_gaps, policy, text, truncated_list
 
 WHOLE_TARGET = "Cible entière"
 UNEXPLAINED = "Ce contrôle n'a pas abouti."
@@ -24,16 +24,31 @@ _CONTROLS = {
     AssetKind.SERVICE: "Service TLS", AssetKind.PROTOCOL: "Version de TLS", AssetKind.TLS_GROUP: "Échange de clés",
     AssetKind.CERTIFICATE: "Certificat", AssetKind.DKIM_KEY: "DKIM", AssetKind.DNSSEC_ZONE: "DNSSEC",
     AssetKind.DNSSEC_KEY: "DNSSEC", AssetKind.DANE: "DANE", AssetKind.MAIL_POLICY: "Politique de messagerie",
-    AssetKind.COLLECTOR_ERROR: "Contrôle interrompu",
+    AssetKind.COLLECTOR_ERROR: "Contrôle interrompu", AssetKind.SSH_SERVER: "Version SSH",
+    AssetKind.SSH_ALGORITHM: "Algorithmes SSH", AssetKind.SSH_HOST_KEY: "Clé d'hôte SSH",
+    AssetKind.STARTTLS: "STARTTLS",
 }
+_SERVICES = {"ssh": "Service SSH"}  # by kind of target; "Service TLS" otherwise
 _POLICIES = {"spf": "SPF", "dmarc": "DMARC", "mta-sts": "MTA-STS", "tls-rpt": "TLS-RPT"}
 _COLLECTORS = {"dns.dane": "DANE", "dns.dnssec": "DNSSEC", "dns.dkim": "DKIM", "dns.mailpolicy": "SPF et DMARC",
-               "mail.mtasts": "MTA-STS et TLS-RPT"}
+               "mail.mtasts": "MTA-STS et TLS-RPT", "ssh": "Service SSH"}
 
 # Beginning of a reason -> explanation. The first match wins.
 _REASONS = (
     ("DNS resolution failed", "Le nom de la cible n'a pas pu être traduit en adresse."),
+    ("non-public address refused", "Le nom de la cible mène à une adresse interne ou réservée : l'outil ne l'a pas "
+                                   "contactée."),
     ("scan command error", "Le test a échoué avant de donner un résultat."),
+    ("time limit of the target reached", "Le temps accordé à cette cible était écoulé avant la fin de ce test : le "
+                                         "serveur répond lentement, ou a cessé de répondre pendant le scan."),
+    ("TLS handshake timed out for ", "Le serveur n'a pas répondu à certaines propositions dans le délai prévu : "
+                                     "impossible de dire s'il les accepte."),
+    ("TLS 1.3 handshake timed out", "Le serveur n'a pas répondu aux propositions TLS 1.3 : ses groupes d'échange de "
+                                    "clés dans cette version, dont les post-quantiques, restent inconnus."),
+    ("no clear answer to post-quantum", "Le serveur, ou un équipement placé devant lui, n'a pas répondu à un échange de "
+                                        "clés post-quantique : impossible de dire s'il le refuse."),
+    ("chain validation inconclusive", "La vérification de la chaîne de certificats a échoué pour une raison qui ne "
+                                      "permet pas de dire si l'autorité est reconnue."),
     ("certificate could not be read", "Le certificat n'a pas pu être lu."),
     ("unreadable ", "Un certificat présenté par le service n'a pas pu être lu."),
     ("unsupported public key type", "Un certificat contient un type de clé que l'outil ne sait pas lire."),
@@ -58,7 +73,24 @@ _REASONS = (
     ("policy fetch failed", "La politique MTA-STS n'a pas pu être téléchargée."),
     ("invalid policy", "La politique MTA-STS a été téléchargée, mais son contenu n'est pas valide."),
     ("policy may be truncated", "La politique MTA-STS reçue est peut-être incomplète."),
+    ("ssh connection failed", "La connexion au serveur SSH a échoué : il n'a pas répondu ou l'a refusée."),
+    ("no SSH identification string", "Le service a répondu, mais ne s'est pas présenté comme un serveur SSH."),
+    ("timed out before SSH identification string", "Le serveur SSH ne s'est pas présenté dans le délai prévu."),
+    ("server disconnected", "Le serveur SSH a coupé la connexion avant la fin de l'échange."),
+    ("SSH protocol 1 only", "Le serveur n'accepte que la version 1 du protocole SSH (SSH 1), dont l'outil "
+                            "n'inventorie ni les algorithmes ni les clés d'hôte."),
+    ("key exchange init not read", "Le serveur SSH s'est présenté, mais sa liste des algorithmes proposés n'a pas pu "
+                                   "être lue."),
+    ("host key not retrieved: no common key exchange method",
+     "Le serveur ne propose aucune méthode d'échange de clés que l'outil sait utiliser : ses clés d'hôte n'ont pas "
+     "pu être demandées."),
+    ("host key not retrieved: connection limit",
+     "Le serveur annonce plus de types de clés d'hôte que le nombre de connexions que l'outil s'autorise : les "
+     "suivants n'ont pas été demandés."),
+    ("host key not retrieved", "La clé d'hôte de ce type, annoncée par le serveur, n'a pas pu être obtenue."),
 )
+_TRUNCATED = ("Le serveur annonce une liste d'algorithmes trop longue : seuls les premiers noms ont été examinés, "
+              "ceux au-delà n'ont pas été vus.")
 
 # Inside "connectivity error: ...": the reason of the collector, or the exception name stored by older versions.
 _CONNECTIVITY = (
@@ -66,10 +98,14 @@ _CONNECTIVITY = (
      "Le serveur n'accepte que SSL 2.0, et l'outil ne peut pas en inventorier le détail."),
     (r"STARTTLS negotiation failed|\S*ServerRejectedOpportunisticTlsNegotiation: .*Unexpected error while performing",
      "Le passage en connexion chiffrée (STARTTLS) a échoué."),
+    (r"STARTTLS not offered", "Le serveur ne propose pas STARTTLS : il n'y a pas de connexion TLS à inventorier."),
     (r"STARTTLS rejected|\S*ServerRejectedOpportunisticTlsNegotiation",
      "Le serveur a refusé le passage en connexion chiffrée (STARTTLS)."),
     (r"no TLS version or cipher suite|\S*ServerTlsConfigurationNotSupported",
-     "Le serveur a été joint, mais aucune version de TLS ni suite proposée par l'outil n'a été acceptée."),
+     "Le serveur a été joint, mais il a refusé toutes les négociations TLS. Il ne sert peut-être pas ce nom, ou "
+     "n'accepte rien de ce que l'outil propose."),
+    (r"time limit of the target reached", "Le temps accordé à cette cible était écoulé avant qu'une connexion TLS soit "
+                                          "établie."),
     (r"connection timed out|\S*ConnectionToServerTimedOut", "Le serveur n'a pas répondu dans le délai prévu."),
     (r"connection refused or reset|\S*ServerRejectedConnection", "Le serveur a refusé ou coupé la connexion."),
     (r"TLS handshake timed out|\S*TlsHandshakeTimedOut", "La négociation TLS n'a pas abouti dans le délai prévu."),
@@ -91,6 +127,8 @@ def explain(reason: str) -> str:
     prefix, sep, rest = reason.partition("connectivity error: ")
     if sep and not prefix:
         return _connectivity(rest)
+    if re.match(r"\S+ list truncated at ", reason):  # an SSH server's KEXINIT name list
+        return _TRUNCATED
     if re.match(r"\S+ failed: ", reason):  # runner: "<collector> failed: <exception>"
         return "Une erreur de l'outil a interrompu ce contrôle."
     return next((text for start, text in _REASONS if reason.startswith(start)), UNEXPLAINED)
@@ -102,6 +140,8 @@ def _control(o: Observation) -> str:
         return f"{match[1]} {match[2]}.{match[3] or 0}" if match else _CONTROLS[o.kind]
     if o.kind is AssetKind.MAIL_POLICY:
         return _POLICIES.get(policy(o), _CONTROLS[o.kind])
+    if o.kind is AssetKind.SERVICE:
+        return _SERVICES.get(o.target.partition("://")[0], _CONTROLS[o.kind])
     if o.kind is AssetKind.COLLECTOR_ERROR:
         if o.source.startswith("tls."):
             return _CONTROLS[AssetKind.SERVICE]
@@ -109,9 +149,19 @@ def _control(o: Observation) -> str:
     return _CONTROLS[o.kind]
 
 
+def _partial_controls(o: Observation, gap: str) -> tuple[str, ...]:
+    """A truncated KEXINIT list of an SSH server is a gap of its algorithms, and of its host keys for the host-key
+    list, not of its version."""
+    name = truncated_list(gap) if o.kind is AssetKind.SSH_SERVER else None
+    if name is None:
+        return (_control(o),)
+    return (_CONTROLS[AssetKind.SSH_ALGORITHM],) + (_CONTROLS[AssetKind.SSH_HOST_KEY],) * (name == "host_key")
+
+
 def _of(o: Observation) -> list[Gap]:
     if o.determined:  # "<property>: <reason>"
-        return [Gap(o.target, _control(o), explain(gap.partition(": ")[2]), gap, True) for gap in partial_gaps(o)]
+        return [Gap(o.target, control, explain(gap.partition(": ")[2]), gap, True)
+                for gap in partial_gaps(o) for control in _partial_controls(o, gap)]
     reason, detail = str(o.attributes.get("reason") or ""), o.attributes.get("detail")
     return [Gap(o.target, _control(o), explain(reason), f"{reason} [{detail}]" if detail else reason, False)]
 

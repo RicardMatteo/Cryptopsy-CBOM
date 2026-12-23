@@ -3,7 +3,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from cbom.core.model import AssetKind, Observation
-from cbom.report.values import partial_gaps, policy, proves
+from cbom.report.values import partial_gaps, policy, proves, truncated_list
 
 
 @dataclass(frozen=True)
@@ -27,12 +27,20 @@ _DOMAIN_CONTROLS: dict[str, frozenset[str]] = {
     "DKIM": frozenset({AssetKind.DKIM_KEY}),
     "MTA-STS": frozenset({"mta-sts", "tls-rpt"}),
 }
-_CONTROLS = {**_SERVICE_CONTROLS, **_DOMAIN_CONTROLS}
+_SSH_CONTROLS: dict[str, frozenset[str]] = {
+    "Version SSH": frozenset({AssetKind.SSH_SERVER}),
+    "Algorithmes SSH": frozenset({AssetKind.SSH_ALGORITHM}),
+    "Clés d'hôte SSH": frozenset({AssetKind.SSH_HOST_KEY}),
+}
+_CONTROLS = {**_SERVICE_CONTROLS, **_SSH_CONTROLS, **_DOMAIN_CONTROLS}
 _EXPECTED = {"tls": tuple(_SERVICE_CONTROLS), "smtp": tuple(_SERVICE_CONTROLS), "imap": tuple(_SERVICE_CONTROLS),
-             "dns": tuple(_DOMAIN_CONTROLS)}
-_TLS = ("Versions de TLS", "Certificats", "Échange de clés")  # what an unreachable service leaves unknown
+             "ssh": tuple(_SSH_CONTROLS), "dns": tuple(_DOMAIN_CONTROLS)}
+_TLS = ("Versions de TLS", "Certificats", "Échange de clés")
+_SSH = tuple(_SSH_CONTROLS)
+# What an unreachable service leaves unknown, by kind of target.
+_UNREACHABLE = {"tls": _TLS, "smtp": _TLS, "imap": _TLS, "ssh": _SSH}
 _COLLECTORS = {"dns.dane": ("DANE",), "dns.dnssec": ("DNSSEC",), "dns.dkim": ("DKIM",),
-               "dns.mailpolicy": ("SPF et DMARC",), "mail.mtasts": ("MTA-STS",)}
+               "dns.mailpolicy": ("SPF et DMARC",), "mail.mtasts": ("MTA-STS",), "ssh": _SSH}
 
 
 def _expected(target: str) -> tuple[str, ...]:
@@ -48,12 +56,29 @@ def _part(o: Observation) -> str:
 def _concerned(o: Observation) -> tuple[str, ...]:
     """Controls that an undetermined, partial or unproving observation leaves in doubt; all of them when unknown."""
     if o.kind is AssetKind.SERVICE:
-        return _TLS
+        return _UNREACHABLE.get(o.target.partition("://")[0], _TLS)
+    if o.kind is AssetKind.SSH_SERVER and o.determined:
+        return _ssh_server(o)
     if o.kind is AssetKind.COLLECTOR_ERROR:
         controls = _TLS if o.source.startswith("tls.") else _COLLECTORS.get(o.source, ())
     else:
         controls = tuple(c for c, parts in _CONTROLS.items() if _part(o) in parts)
     return controls or _expected(o.target)
+
+
+def _ssh_server(o: Observation) -> tuple[str, ...]:
+    """A truncated KEXINIT list leaves the algorithms in doubt, and the host keys when it is theirs; the version
+    was read all the same."""
+    controls = []
+    for gap in partial_gaps(o):
+        name = truncated_list(gap)
+        if name is None:
+            controls.append("Version SSH")
+        else:
+            controls += ["Algorithmes SSH", "Clés d'hôte SSH"] if name == "host_key" else ["Algorithmes SSH"]
+    if not proves(o):
+        controls.append("Version SSH")
+    return tuple(c for c in _SSH if c in controls)
 
 
 def unverified(observations: Sequence[Observation], targets: Iterable[str],

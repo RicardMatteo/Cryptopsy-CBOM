@@ -2,6 +2,9 @@
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import cache
+
+from publicsuffixlist import PublicSuffixList
 
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -13,6 +16,17 @@ def normalize_host(host: str) -> str:
 
 def is_valid_host(host: str) -> bool:
     return bool(host) and all(_LABEL.fullmatch(label) for label in host.split("."))
+
+
+@cache
+def _public_suffixes() -> PublicSuffixList:
+    return PublicSuffixList()
+
+
+def is_public_suffix(domain: str) -> bool:
+    """Whether anyone can own a name under `domain` (com, gouv.fr, github.io; any single label, but localhost):
+    as a scope, it would approve hosts that have nothing to do with each other."""
+    return domain != "localhost" and _public_suffixes().publicsuffix(domain) == domain
 
 
 @dataclass(frozen=True, order=True)
@@ -58,7 +72,8 @@ def _lines(text: str):
             yield line_no, line.split()
 
 
-def parse_targets_file(text: str, *, kinds: Mapping[str, bool]) -> TargetsFile:
+def parse_targets_file(text: str, *, kinds: Mapping[str, bool], any_scope: bool = False) -> TargetsFile:
+    """`any_scope` accepts a public suffix as scope: only to read back the file of a scan already done."""
     scope: list[str] = []
     for line_no, parts in _lines(text):
         if parts[0] != "scope":
@@ -68,6 +83,9 @@ def parse_targets_file(text: str, *, kinds: Mapping[str, bool]) -> TargetsFile:
         domain = normalize_host(parts[1])
         if not is_valid_host(domain):
             raise TargetsFileError(line_no, f"invalid host '{parts[1]}'")
+        if not any_scope and is_public_suffix(domain):
+            raise TargetsFileError(line_no, f"scope '{domain}' is a public suffix, shared by unrelated owners: "
+                                            "use the domains of the client")
         if domain not in scope:
             scope.append(domain)
     if not scope:

@@ -3,10 +3,12 @@ import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import NamedTuple
 
 from cbom.core.scope import is_valid_host, in_scope, normalize_host
 from cbom.net.crtsh import CtResult
 from cbom.net.dns import DnsStatus, Resolver
+from cbom.net.resolve import is_public
 
 
 @dataclass(frozen=True)
@@ -26,13 +28,21 @@ class DiscoveryResult:
     warnings: tuple[str, ...]
 
 
-def _lookup(resolver: Resolver, name: str) -> tuple[bool, frozenset[str], str | None]:
-    """(resolves, addresses, first error) over A and AAAA."""
+class _Lookup(NamedTuple):
+    """A and AAAA together."""
+    resolves: bool
+    addresses: frozenset[str]
+    error: str | None  # the first one
+    alias: str | None  # the name at the end of the CNAME chain
+
+
+def _lookup(resolver: Resolver, name: str) -> _Lookup:
     answers = [resolver.query(name, rdtype) for rdtype in ("A", "AAAA")]
-    resolves = any(a.status is DnsStatus.OK for a in answers)
-    addresses = frozenset(r for a in answers if a.status is DnsStatus.OK for r in a.records)
-    errors = [a.error or "dns error" for a in answers if a.status is DnsStatus.ERROR]
-    return resolves, addresses, (errors[0] if errors else None)
+    found = [a for a in answers if a.status is DnsStatus.OK]
+    return _Lookup(
+        bool(found), frozenset(r for a in found for r in a.records),
+        next((a.error or "dns error" for a in answers if a.status is DnsStatus.ERROR), None),
+        next((a.canonical_name for a in found if a.canonical_name), None))
 
 
 def _default_probe_label() -> str:
@@ -43,7 +53,7 @@ def _probe_wildcard(resolver: Resolver, domain: str, label: str, warnings: list[
     """One passive lookup of a random label under the domain.
 
     Returns the probe's addresses only when the probe is conclusive (answer, no error on either family)."""
-    resolves, addresses, error = _lookup(resolver, f"{label}.{domain}")
+    resolves, addresses, error, _ = _lookup(resolver, f"{label}.{domain}")
     if resolves:
         warnings.append(f"{domain}: wildcard DNS, any name resolves; crt.sh names may be dead")
         if error:
@@ -67,11 +77,28 @@ WILDCARD_SUFFIX = ", same address as wildcard"
 
 
 def _shares_wildcard(name: str, scope: Sequence[str], probes: dict[str, frozenset[str] | None],
-                     answered: tuple[bool, frozenset[str], str | None]) -> bool:
+                     answered: _Lookup) -> bool:
     domain = _closest_domain(name, scope)
     wildcard = probes.get(domain) if domain else None
-    _, addresses, error = answered
-    return wildcard is not None and error is None and addresses == wildcard
+    return wildcard is not None and answered.error is None and answered.addresses == wildcard
+
+
+ALIAS = "alias of third-party host "
+
+
+def _tls_candidate(name: str, origin: str, scope: Sequence[str], probes: dict[str, frozenset[str] | None],
+                   answered: _Lookup) -> Candidate:
+    """A name that resolves. It is left for the reviewer to approve when the machine behind it belongs to someone
+    else, or when the scan would refuse its addresses."""
+    if _shares_wildcard(name, scope, probes, answered):
+        origin += WILDCARD_SUFFIX
+    reason = None
+    if answered.alias and not in_scope(answered.alias, scope):
+        reason = f"{ALIAS}{answered.alias}"
+    elif not any(map(is_public, answered.addresses)):
+        reason = (f"non-public address {', '.join(sorted(answered.addresses))}, "
+                  "refused by the scan without --allow-private")
+    return Candidate("tls", name, 443, origin, reason is None, reason)
 
 
 def _service_candidates(resolver, domain, scope, rdtype, query_name, kind, default_port, label):
@@ -131,25 +158,22 @@ def discover(
                 add(Candidate("tls", name, 443, origin, False, "invalid host name"))
             else:
                 answered = _lookup(resolver, name)
-                if not answered[0]:
-                    add(Candidate("tls", name, 443, origin, False, "does not resolve"))
-                    continue
-                if _shares_wildcard(name, scope, probes, answered):
-                    origin += WILDCARD_SUFFIX
-                add(Candidate("tls", name, 443, origin, True))
+                add(_tls_candidate(name, origin, scope, probes, answered) if answered.resolves
+                    else Candidate("tls", name, 443, origin, False, "does not resolve"))
         policy_host = f"mta-sts.{domain}"
         if is_valid_host(policy_host):
             answered = _lookup(resolver, policy_host)
-            if answered[0]:
-                sts_origin = f"MTA-STS {domain}"
-                if _shares_wildcard(policy_host, scope, probes, answered):
-                    sts_origin += WILDCARD_SUFFIX
-                add(Candidate("tls", policy_host, 443, sts_origin, True))
+            if answered.resolves:
+                add(_tls_candidate(policy_host, f"MTA-STS {domain}", scope, probes, answered))
         for candidate in _service_candidates(resolver, domain, scope, "MX", domain, "smtp", 25, "MX"):
             add(candidate)
         for candidate in _service_candidates(
                 resolver, domain, scope, "SRV", f"_imap._tcp.{domain}", "imap", 143, "SRV"):
             add(candidate)
+    aliases = sum((c.reason or "").startswith(ALIAS) for c in found.values())
+    if aliases:
+        warnings.append(f"{aliases} names lead to third-party hosts and are commented out: check that the "
+                        "authorisation covers them before approving them")
     return DiscoveryResult(scope, tuple(found.values()), tuple(warnings))
 
 

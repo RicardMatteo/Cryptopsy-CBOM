@@ -6,11 +6,31 @@ from cbom.core.scope import is_valid_host, normalize_host
 
 
 class NameResolutionError(OSError):
-    pass
+    @property
+    def cause(self) -> str:
+        """The whole sentence a gap records."""
+        return f"DNS resolution failed: {self}"
 
 
-def resolve_absolute(host: str) -> tuple[str, ...]:
+class NonPublicAddressError(NameResolutionError):
+    @property
+    def cause(self) -> str:
+        return f"non-public address refused: {self}"
+
+
+def is_public(address: str) -> bool:
+    """False for private, loopback, link-local, shared, reserved and multicast addresses."""
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_global and not ip.is_multicast
+
+
+def resolve_absolute(host: str, *, allow_private: bool = False) -> tuple[str, ...]:
     """Addresses of exactly `host`, IPv4 first.
+
+    Whoever controls a DNS record chooses where its name leads. Unless `allow_private`, addresses that are not
+    public are dropped, and a name that has no other is refused: it would be a host of the network the scan
+    runs from. `localhost` and a literal address were written as such by the user, and are taken as they are.
 
     The system resolver is only ever given the absolute name (trailing dot). With a relative one it
     also tries the `search` domains of resolv.conf, and an approved but dead name could then lead to
@@ -33,4 +53,7 @@ def resolve_absolute(host: str) -> tuple[str, ...]:
     addresses = tuple(dict.fromkeys(answer[4][0] for answer in answers))
     if not addresses:
         raise NameResolutionError(f"{name}: no address")
-    return addresses
+    allowed = addresses if allow_private else tuple(filter(is_public, addresses))
+    if not allowed:
+        raise NonPublicAddressError(f"{name}: {', '.join(addresses)}")
+    return allowed

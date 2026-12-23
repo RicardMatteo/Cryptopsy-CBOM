@@ -1,183 +1,113 @@
 # cbom
 
-Inventaire cryptographique « boîte noire » d'un périmètre (domaines, services TLS, messagerie), exporté en CBOM CycloneDX 1.6.
+Inventaire cryptographique d'un périmètre (domaines, services TLS, messagerie, SSH), vu de l'extérieur. Produit un CBOM CycloneDX 1.6, un rapport client en HTML et une liste de constats en JSON ou CSV.
 
-## Ce que fait l'outil
+## Fonctionnement
 
-- Couche 1 : certificats et clés publiques (toutes les chaînes servies, par exemple RSA et ECDSA), versions TLS, suites de chiffrement, groupes d'échange de clés, services SMTP/IMAP (STARTTLS), politique mail (SPF, DMARC).
-- Couche 1.1 : groupes d'échange post-quantiques (ML-KEM hybride ou pur), DNSSEC, clés DKIM, DANE (TLSA), MTA-STS et TLS-RPT.
-- Chaque information porte sa provenance. Ce qui n'a pas pu être déterminé est écrit explicitement « undetermined », jamais présenté comme une absence.
+1. **`discover`** cherche les services d'un domaine (DNS et journaux de certificats crt.sh), sans s'y connecter, et propose un fichier de cibles.
+2. **Relire ce fichier** et retirer ce qui ne doit pas être scanné. Seules ses lignes actives seront contactées.
+3. **`scan`** interroge chaque cible et enregistre ce qu'il observe dans une base SQLite.
+4. **`export`, `report` et `findings`** produisent les documents à partir de la base, sans rescanner.
 
-Ce que l'outil ne fait pas : pas de score de risque, pas d'analyse de conformité. Le rapport client (`cbom report`) signale des constats sourcés, sans note globale. SSH, JavaScript et applications mobiles ne sont pas couverts (reportés).
+| Cible | Ce qui est relevé |
+|---|---|
+| `tls`, `smtp`, `imap` | certificats, versions de TLS, suites, échange de clés (dont post-quantique), DANE |
+| `ssh` | version, algorithmes et clés d'hôte, sans authentification |
+| `dns` | DNSSEC, DKIM, SPF, DMARC, MTA-STS, TLS-RPT |
 
-## Avertissement légal
-
-`scan` envoie du trafic actif vers les cibles (connexions TLS, requêtes DNS, récupération de la politique MTA-STS). Ne le lancer que sur un périmètre couvert par une autorisation écrite du client. `discover` est passif : requêtes DNS et recherche dans les journaux Certificate Transparency (crt.sh), aucune connexion aux serveurs du client. Le scan refuse toute cible absente du fichier de cibles validé.
-
-Résolution des noms : pour toute connexion active (TLS, STARTTLS, politique MTA-STS), seul le nom absolu (`www.example.com.`) est résolu, une fois, puis l'outil ne se connecte qu'aux adresses obtenues. Si la première ne répond pas à la connexion (refus, délai dépassé), le scan TLS essaie les suivantes, trois au plus, chacune avec le délai `--timeout` ; une seule est inventoriée, notée dans `cbom:tls:address`. Si aucune ne répond, la raison cite les adresses essayées. Les domaines `search` de `/etc/resolv.conf` ne sont donc jamais appliqués : un nom approuvé mais mort donne `DNS resolution failed`, jamais une connexion à un autre hôte. Conséquence pour `/etc/hosts` : c'est le résolveur du système qui décide. systemd-resolved en tient compte, mais la glibc seule (`hosts: files dns`) n'y trouve pas un nom absolu. Ne pas compter dessus pour rediriger une cible. `localhost` désigne toujours la boucle locale.
-
-Proxy : seule la recherche crt.sh de `discover` utilise le proxy de l'environnement (`https_proxy`, `no_proxy`) ; c'est alors lui qui résout `crt.sh`. Sans proxy, `crt.sh` est aussi résolu par son nom absolu. Les connexions vers les cibles ne passent jamais par un proxy.
+Ce qui n'a pas pu être vérifié est marqué `undetermined` avec la raison, jamais présenté comme une absence.
 
 ## Installation
+
+Python 3.11 ou plus.
 
 ```
 python3 -m venv .venv
 .venv/bin/pip install -c requirements.lock -e '.[dev]'
+source .venv/bin/activate
 ```
-
-Python 3.11 ou plus. Le moteur de scan TLS embarque son propre OpenSSL : la détection des groupes hybrides ML-KEM ne dépend pas de la version installée sur le poste. Seul un test local demande OpenSSL 3.5 ou plus ; il est sauté sinon. Les versions testées sont notées en tête de `requirements.lock`.
 
 ## Utilisation
 
-Les commandes ci-dessous supposent `.venv/bin/cbom` dans le PATH (ou activer le venv).
-
-### 1. Découverte
-
 ```
 cbom discover example.com --output targets.txt
-```
-
-Plusieurs domaines possibles. Options : `--no-subdomains` (pas de recherche crt.sh), `--force` (écraser le fichier existant). Les avertissements (crt.sh injoignable, par exemple) sont affichés sur stderr et repris en commentaire dans le fichier.
-
-Wildcard DNS : `discover` résout un libellé aléatoire sous chaque domaine (deux requêtes DNS passives, A et AAAA). S'il répond, un avertissement est émis (tout nom résout, les noms crt.sh peuvent être morts) et les noms qui pointent vers la même adresse que ce libellé reçoivent la mention `# crt.sh, same address as wildcard`. Ils restent proposés (des services réels partagent souvent cette adresse) : à vérifier avant le scan.
-
-### 2. Relecture du fichier de cibles
-
-Seules les lignes non commentées sont scannées. Retirer ou commenter ce qui n'est pas autorisé.
-
-```
-# cbom targets generated 2026-01-01T09:00:00+00:00
-scope example.com
-
-dns example.com                # declared
-tls example.com:443            # declared
-tls www.example.com:443        # crt.sh
-tls mta-sts.example.com:443    # MTA-STS example.com
-smtp mx1.example.com:25        # MX example.com
-imap imap.example.com:143      # SRV example.com
-# smtp mx.provider.example:25  # third-party host outside scope (MX example.com)
-```
-
-- `scope <domaine>` : obligatoire, une ou plusieurs lignes. Toute cible hors de ces domaines (ou sous-domaines) fait refuser le fichier.
-- `dns <hôte>` : DNSSEC, DKIM, SPF/DMARC, MTA-STS. Pas de port.
-- `tls <hôte>:<port>`, `smtp <hôte>:<port>`, `imap <hôte>:<port>` : port obligatoire. TLS direct pour `tls`, STARTTLS pour `smtp` et `imap`. DANE est aussi interrogé sur ces cibles.
-- Les MX tiers (hors scope) sont proposés en commentaire : ne pas les décommenter sans autorisation de leur propriétaire, et le fichier serait de toute façon refusé tant qu'ils ne sont pas dans un `scope`.
-- La ligne `tls mta-sts.<domaine>:443` est proposée si ce nom résout. Elle doit être présente (non commentée) pour que la politique MTA-STS soit téléchargée ; sinon le mode MTA-STS est `undetermined` (raison : cible non approuvée).
-- `#` commence un commentaire. Les doublons sont ignorés.
-
-Un fichier invalide donne le code retour 2 et le numéro de la ligne en cause. Pas de numéro quand l'erreur ne tient pas à une ligne : aucun `scope`, aucune cible approuvée, fichier non UTF-8.
-
-### 3. Scan
-
-```
+# relire targets.txt
 cbom scan targets.txt --db client.sqlite --output cbom.json
+cbom report --db client.sqlite --output rapport.html
+cbom findings --db client.sqlite --output constats.csv   # ou .json
 ```
 
-- `--interval` : secondes entre deux cibles, de 0 à 3600 (défaut 2).
-- `--timeout` : délai réseau en secondes, entier de 1 à 300 (défaut 5).
-- Une ligne de progression par cible sur stderr : `[1/5] tls://example.com:443 ok` ou `[2/5] smtp://mx1.example.com:25 3 undetermined`. `1 undetermined, 2 partial` : deux observations sont établies mais il leur manque une information.
-- Sur stdout : `N observations (U undetermined) -> cbom.json`, ou `(U undetermined, P partial)` s'il y a des observations partielles. U et P comptent des observations parmi les N. S'il reste des cibles non terminées, elles sont comptées à part : `N observations (U undetermined), M targets not completed -> cbom.json`.
-
-Chaque scan est un « run » enregistré dans le fichier SQLite.
-
-Les fichiers de sortie (cibles et CBOM) sont écrits à part puis renommés : jamais de fichier à moitié écrit. Si le fichier `--output` d'un scan existe déjà, il est supprimé au démarrage, une fois les vérifications passées et avant la première collecte : après un arrêt brutal, l'ancien CBOM ne peut pas être pris pour le nouveau. Donner un autre nom pour garder l'ancien.
-
-`--output` peut aussi désigner un flux (`/dev/stdout`, `/dev/fd/N`, un tube, un terminal) : le document y est écrit directement, sans fichier intermédiaire, et la ligne de résumé passe alors sur stderr, pour `scan`, `export` et `report`. Ainsi `cbom export --db client.sqlite --output /dev/stdout > cbom.json` donne un JSON sans rien d'autre.
-
-Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Si toutes les cibles étaient déjà terminées, rien ne manque : le run est `complete`, seul le code retour signale l'arrêt. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
-
-### 4. Export sans rescanner
+### Fichier de cibles
 
 ```
-cbom export --db client.sqlite --output cbom.json              # dernier run
-cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
+scope example.com              # obligatoire : toute cible hors de ces domaines est refusée
+
+dns example.com
+tls www.example.com:443
+tls mta-sts.example.com:443    # nécessaire pour lire la politique MTA-STS
+smtp mx1.example.com:25
+imap imap.example.com:143
+ssh bastion.example.com:22     # à ajouter à la main, discover n'en propose pas
+# smtp mx.provider.example:25  # ligne commentée : ignorée
 ```
 
-L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Pendant un scan, l'export montre la base à un instant précis. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
+`discover` met en commentaire les hôtes de tiers (CDN, hébergeur, MX externe). C'est souvent le cas du site principal : décommenter ce qui doit être scanné.
 
-### 5. Rapport client
+### Options de `scan`
+
+| Option | Effet | Défaut |
+|---|---|---|
+| `--jobs` | cibles scannées en même temps, jamais deux scans TLS ou SSH sur une même adresse IP | 1 |
+| `--interval` | secondes entre deux débuts de cible | 2 |
+| `--timeout` | délai réseau, en secondes | 5 |
+| `--target-timeout` | durée maximale d'une cible TLS, SMTP ou IMAP, en secondes | 900 |
+| `--allow-private` | accepte les noms qui mènent à une adresse interne | non |
+
+Une cible TLS, SMTP ou IMAP demande environ 650 connexions, une cible SSH au plus 9 : un pare-feu ou une sonde peut réagir.
+
+### Runs et reprise
+
+Chaque scan est un « run » de la base. Les commandes utilisent le dernier, ou celui donné par `--run RUN_ID`.
 
 ```
-cbom report --db client.sqlite --output rapport.html              # dernier run
-cbom report --db client.sqlite --output rapport.html --run RUN_ID # run précis
+cbom runs --db client.sqlite                          # liste des runs
+cbom resume --db client.sqlite --output cbom.json     # termine un scan interrompu
+cbom export --db client.sqlite --output cbom.json     # refait le CBOM d'un run
 ```
 
-Un seul fichier HTML en français, sans ressource externe ni script : il s'ouvre hors ligne et se transmet tel quel. Comme l'export, il ne fait aucun scan, ne modifie pas la base et donne le même fichier octet pour octet pour un même run (aucune date de génération, seulement celle du scan). Mêmes avertissements et mêmes codes retour que `export`. Sur stdout : `N findings (H high, M medium, I info), U not verified -> rapport.html`.
+Après Ctrl-C, ce qui a été collecté est gardé et le CBOM est écrit, marqué incomplet. `resume` accepte les options de `scan` : elles ne sont pas enregistrées, il faut donc les redonner.
 
-Lire le rapport :
+## Lire les résultats
 
-- **Synthèse** : les constats dans l'ordre où les traiter (Élevé, Moyen, Information), et pour chaque type de contrôle le nombre de cibles où il n'a pas pu être vérifié. Une paire cible-contrôle compte comme non vérifiée dès qu'une observation de ce contrôle est indéterminée ou partielle, que la cible n'a pas été terminée, ou qu'aucun résultat n'est enregistré.
-- **Constats** : ce qui a été vu, où, pourquoi c'est un sujet, l'action conseillée et la source publiée (ANSSI, RFC, NIST). Une mention « À confirmer » signale un élément observé avec une confiance réduite.
-- **Préparation post-quantique** : chaque service TLS est dans une seule des trois listes (accepte l'échange hybride, ne l'accepte pas, non vérifié).
-- **Inventaire** : tout ce qui a été observé, avec ou sans constat.
-- **Non vérifié** : toujours présente. Un contrôle indéterminé ne produit jamais de constat : absence de constat ne veut pas dire absence de problème.
-
-Les textes lus sur le réseau sont affichés comme du texte, jamais interprétés, et les caractères invisibles y apparaissent sous la forme `\u202e`. Quand une cellule contient plusieurs enregistrements, chacun est sur sa ligne ; un saut de ligne à l'intérieur d'un enregistrement apparaît `\u000a`.
-
-PDF : ouvrir le fichier dans un navigateur, Imprimer, Enregistrer au format PDF.
-
-Les règles (condition, niveau, explication, action, source) sont dans `src/cbom/report/rules.py` et `src/cbom/report/findings.py`. Leur version figure en bas du rapport.
-
-Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export et report, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
-
-## Lire le CBOM
-
-Toutes les propriétés ont le préfixe `cbom:`.
+- **Rapport** : constats classés par niveau, avec l'action conseillée et la source (ANSSI, RFC, NIST), préparation post-quantique, inventaire, et ce qui n'a pas pu être vérifié. Une cible sans constat mais non vérifiée n'est pas forcément saine.
+- **CBOM** : les propriétés de l'outil commencent par `cbom:`. Les principales :
 
 | Propriété | Sens |
 |---|---|
-| `cbom:run_status` | dans `metadata.properties` : `complete` (toutes les cibles prévues ont été traitées), `incomplete` (scan interrompu) ou `unknown` (base créée avant l'enregistrement de cette information : des cibles peuvent manquer) |
+| `cbom:run_status` | `complete`, `incomplete` ou `unknown` (dans `metadata`) |
 | `cbom:status` | `determined` ou `undetermined` |
-| `cbom:undetermined_reason` | pourquoi on n'a pas pu conclure (présent si undetermined) |
-| `cbom:undetermined_detail` | message technique brut de l'outil de scan, quand il existe (absent des bases antérieures) |
-| `cbom:partial_gap` | sur un composant `determined` : information manquante et sa raison, par exemple `mtasts:mode: policy fetch failed: HTTP 404`, ou `mtasts:policy: policy may be truncated` quand le serveur n'annonce pas la taille de la politique (des lignes `mx` peuvent manquer). Absent des bases antérieures, où seule la valeur `undetermined` de la propriété concernée (`cbom:mtasts:mode`, `cbom:dnssec:ds_status`, `cbom:dane:dnssec`) signale le manque |
-| `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
-| `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`). `not-scanned` : cible prévue mais non terminée avant l'interruption du scan (nom : l'uri) ; sans provenance, puisque rien n'a été conclu. Une cible interrompue à mi-chemin garde aussi ses observations |
-| `cbom:tls:address` | sur les versions TLS : adresse IP réellement inventoriée. Les autres adresses du même nom ne le sont pas. Absent des bases antérieures |
-| `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |
-| `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
-| `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
+| `cbom:undetermined_reason` | pourquoi l'outil n'a pas pu conclure |
+| `cbom:partial_gap` | information manquante sur un élément observé |
+| `cbom:pqc` | échange de clés : `none`, `hybrid`, `pure` ou `unknown` |
+| `cbom:provenance:*` | méthode, confiance, source et date de l'observation |
 
-Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui accepte TLS 1.3 mais pas TLS 1.2 ne montre que son certificat par défaut ; ce certificat porte alors `cbom:partial_gap` = `cert: other certificates of <hôte>:<port> not checked (TLS 1.2 not accepted)`. S'il est illisible, ce texte est ajouté à `cbom:undetermined_reason`.
-
-Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Si la recherche d'un wildcard `*._domainkey` échoue, les clés trouvées sont gardées avec une confiance `medium` et un `cbom:partial_gap` : leur sélecteur n'est pas confirmé. Plusieurs enregistrements SPF (ou DMARC) pour un même domaine donnent un composant undetermined (`multiple v=spf1 records`) : aucune politique ne s'applique, les enregistrements trouvés sont dans `cbom:mail:record`. De même, plusieurs enregistrements DKIM différents à un même sélecteur donnent `multiple DKIM records` pour ce sélecteur, avec les enregistrements dans `cbom:dkim:record`.
-
-Un certificat porte le nom de son CN, à défaut son premier SAN, à défaut `certificate 1a2b3c4d` (début de l'empreinte). Les clés publiques suivent la même règle : `EC-384 (CN)`, `EC-384 (SAN)` ou `EC-384 (key 1a2b3c4d)`.
-
-Les textes lus sur le réseau peuvent contenir des caractères invisibles ou qui inversent le sens de lecture : le CBOM les montre sous la forme `\u202e`. La base garde le texte d'origine.
-
-Exemples avec jq :
+Lister tout ce qui manque, avec la raison :
 
 ```
-# Tout ce qui manque, avec la raison : composants undetermined et informations partielles
 jq -r '.components[] | .name as $n | .properties[]?
   | select(.name=="cbom:undetermined_reason" or .name=="cbom:partial_gap") | [$n, .value] | @tsv' cbom.json
-
-# Base antérieure à cbom:partial_gap : propriétés dont la valeur est undetermined
-jq -r '.components[] | .name as $n | .properties[]?
-  | select(.name!="cbom:status" and .value=="undetermined") | [$n, .name] | @tsv' cbom.json
-
-# Le scan est-il allé au bout ?
-jq -r '.metadata.properties[] | select(.name=="cbom:run_status") | .value' cbom.json
-
-# Collecteurs en erreur
-jq -r '.components[] | select(any(.properties[]?; .name=="cbom:asset" and .value=="collector-error")) | .name' cbom.json
-
-# Groupes d'échange de clés post-quantiques
-jq -r '.components[] | select(any(.properties[]?; .name=="cbom:pqc" and .value!="none")) | .name' cbom.json
-
-# État DNSSEC des enregistrements DANE
-jq -r '.components[] | select(any(.properties[]?; .name=="cbom:dane:dnssec")) | [.name, (.properties[] | select(.name=="cbom:dane:dnssec") | .value)] | @tsv' cbom.json
 ```
 
-## Confidentialité
+La base contient les données brutes du client : elle ne se livre pas et ne se commite pas.
 
-Le fichier `.sqlite` contient les données brutes collectées chez le client (chaînes de certificats, enregistrements DNS, réponses des serveurs). Il reste en local, n'est jamais livré et ne se commite pas. Seul le CBOM exporté peut être transmis, après relecture.
+## Limites
 
-## Tests
+- Une seule adresse IP est inventoriée par nom.
+- DKIM : seuls les sélecteurs courants sont testés. Ne rien trouver ne prouve pas l'absence de DKIM.
+- Un second certificat (RSA et ECDSA) n'est cherché qu'en TLS 1.2.
 
-```
-.venv/bin/pytest
-```
+## Développement
 
-Aucun accès réseau externe : les tests utilisent des serveurs locaux et des résolveurs simulés.
+`pytest` lance les tests, sans accès au réseau externe. Les règles du rapport et leurs sources sont dans `src/cbom/report/rules.py`.
+
+Codes retour : 0 succès, 1 échec, 2 entrée invalide, 130 ou 143 scan interrompu.

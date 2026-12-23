@@ -2,6 +2,7 @@
 import json
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
@@ -110,7 +111,7 @@ def _key_owners(primaries: Sequence[Observation]) -> dict[str, Observation]:
         if obs.kind is not AssetKind.CERTIFICATE or not obs.determined:
             continue
         ref = f"key:sha256:{obs.attributes['public_key']['spki_sha256']}"
-        rank = lambda o: (o.attributes["position"] != "leaf", o.attributes["subject"], o.key)  # noqa: E731
+        rank = lambda o: (o.attributes["position"] != "leaf", str(o.attributes["subject"]), o.key)  # noqa: E731
         if ref not in owners or rank(obs) < rank(owners[ref]):
             owners[ref] = obs
     return owners
@@ -119,7 +120,9 @@ def _key_owners(primaries: Sequence[Observation]) -> dict[str, Observation]:
 def _certificate(obs: Observation) -> list[Component]:
     attrs = obs.attributes
     sig, pub = attrs["signature_algorithm"], attrs["public_key"]
-    sig_ref, key_ref = f"algo:{sig['oid']}", f"key:sha256:{pub['spki_sha256']}"
+    # RSASSA-PSS has one OID for every hash: without it, two different algorithms would share a component.
+    sig_ref = f"algo:{sig['oid']}:{sig['hash']}" if sig.get("hash") else f"algo:{sig['oid']}"
+    key_ref = f"key:sha256:{pub['spki_sha256']}"
     cert = Component(
         type=ComponentType.CRYPTOGRAPHIC_ASSET, name=_certificate_name(obs), bom_ref=obs.key,
         crypto_properties=CryptoProperties(
@@ -164,6 +167,23 @@ def _protocol(obs: Observation) -> list[Component]:
                                for cs in attrs.get("cipher_suites", [])])))
     if attrs.get("starttls"):
         comp.properties.add(_prop("tls:starttls", attrs["starttls"]))
+    if attrs.get("address"):
+        comp.properties.add(_prop("tls:address", attrs["address"]))
+    for suite in attrs.get("cipher_suites", []):
+        if "dh_size" in suite:
+            size = "too-short" if suite["dh_size"] is None else suite["dh_size"]
+            comp.properties.add(_prop("tls:dh_size", f"{suite['name']} {size}"))
+    return [comp]
+
+
+def _starttls(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"STARTTLS {attrs['endpoint']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(type=ProtocolPropertiesType.TLS)))
+    comp.properties.add(_prop("starttls:present", "true" if attrs.get("present") else "false"))
     if attrs.get("address"):
         comp.properties.add(_prop("tls:address", attrs["address"]))
     return [comp]
@@ -265,10 +285,102 @@ def _dane(obs: Observation) -> list[Component]:
     return [comp]
 
 
+_SSH_AEAD = {"chacha20-poly1305@openssh.com", "aes128-gcm@openssh.com", "aes256-gcm@openssh.com",
+             "AEAD_AES_128_GCM", "AEAD_AES_256_GCM"}
+_SSH_KEXINIT_ROLES = (("kex", "kex"), ("host_key", "host-key"), ("ciphers_c2s", "cipher"),
+                      ("ciphers_s2c", "cipher"), ("macs_c2s", "mac"), ("macs_s2c", "mac"))
+
+
+def _ssh_server(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    kexinit = attrs.get("kexinit", {})
+    pseudo = set(attrs.get("extensions", []))
+    prefix = obs.key.removeprefix("ssh-server:")
+    names = {name for list_name, role in _SSH_KEXINIT_ROLES for name in kexinit.get(list_name, [])
+             if not (role == "kex" and name in pseudo)}
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"SSH {attrs['endpoint']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(
+                type=ProtocolPropertiesType.SSH, version=attrs["protocol_version"],
+                crypto_refs=[BomRef(f"ssh-alg:{prefix}:{name}") for name in sorted(names)])))
+    for prop, value in (("software", attrs.get("software")), ("banner", attrs.get("banner")),
+                        ("address", attrs.get("address"))):
+        if value:
+            comp.properties.add(_prop(f"ssh:{prop}", value))
+    compression = dict.fromkeys(kexinit.get("compression_c2s", []) + kexinit.get("compression_s2c", []))
+    for name in compression:
+        comp.properties.add(_prop("ssh:compression", name))
+    for name in attrs.get("extensions", []):
+        comp.properties.add(_prop("ssh:extension", name))
+    return [comp]
+
+
+def _ssh_primitive(attrs: dict) -> CryptoPrimitive:
+    roles, name = attrs["roles"], attrs["name"]
+    if "kex" in roles:
+        return CryptoPrimitive.KEM if attrs.get("pqc") == "hybrid" else CryptoPrimitive.KEY_AGREE
+    if "host-key" in roles:
+        return CryptoPrimitive.SIGNATURE
+    if "cipher" in roles:
+        if name in _SSH_AEAD:
+            return CryptoPrimitive.AE
+        if name.startswith("arcfour"):
+            return CryptoPrimitive.STREAM_CIPHER
+        return CryptoPrimitive.OTHER if name == "none" else CryptoPrimitive.BLOCK_CIPHER
+    return CryptoPrimitive.MAC
+
+
+def _ssh_algorithm(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=attrs["name"], bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.ALGORITHM,
+            algorithm_properties=AlgorithmProperties(primitive=_ssh_primitive(attrs))))
+    for role in attrs["roles"]:
+        comp.properties.add(_prop("ssh:role", role))
+    for direction in attrs.get("directions", []):
+        comp.properties.add(_prop("ssh:direction", direction))
+    if "pqc" in attrs:
+        comp.properties.add(_prop("pqc", attrs["pqc"]))
+    return [comp]
+
+
+def _ssh_host_key(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    detail = attrs.get("size") if attrs.get("size") is not None else attrs.get("curve")
+    label = f"{attrs['algorithm']}-{detail}" if detail is not None else attrs["algorithm"]
+    algorithm_ref = obs.key.replace("ssh-hostkey:", "ssh-alg:", 1)
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"{label} ({attrs['fingerprint_sha256']})", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+            related_crypto_material_properties=RelatedCryptoMaterialProperties(
+                type=RelatedCryptoMaterialType.PUBLIC_KEY, size=attrs.get("size"),
+                algorithm_ref=BomRef(algorithm_ref))))
+    comp.properties.add(_prop("ssh:fingerprint_sha256", attrs["fingerprint_sha256"]))
+    comp.properties.add(_prop("key:algorithm", attrs["algorithm"]))
+    if attrs.get("curve") is not None:
+        comp.properties.add(_prop("ssh:curve", attrs["curve"]))
+    for name, value in (attrs.get("certificate") or {}).items():
+        if isinstance(value, list):
+            for item in value:
+                comp.properties.add(_prop(f"ssh:cert:{name.removesuffix('s')}", str(item)))
+        elif isinstance(value, dict):
+            continue
+        elif value is not None:
+            comp.properties.add(_prop(f"ssh:cert:{name}", str(value)))
+    return [comp]
+
+
 _UNDETERMINED_ASSET: dict[AssetKind, CryptoAssetType] = {
     AssetKind.CERTIFICATE: CryptoAssetType.CERTIFICATE,
     AssetKind.TLS_GROUP: CryptoAssetType.ALGORITHM,
     AssetKind.DKIM_KEY: CryptoAssetType.RELATED_CRYPTO_MATERIAL,
+    AssetKind.SSH_ALGORITHM: CryptoAssetType.ALGORITHM,
+    AssetKind.SSH_HOST_KEY: CryptoAssetType.RELATED_CRYPTO_MATERIAL,
 }
 
 
@@ -308,11 +420,15 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.MAIL_POLICY: _mail_policy,
     AssetKind.CERTIFICATE: _certificate,
     AssetKind.PROTOCOL: _protocol,
+    AssetKind.STARTTLS: _starttls,
     AssetKind.TLS_GROUP: _tls_group,
     AssetKind.DNSSEC_ZONE: _dnssec_zone,
     AssetKind.DNSSEC_KEY: _dnssec_key,
     AssetKind.DKIM_KEY: _dkim_key,
     AssetKind.DANE: _dane,
+    AssetKind.SSH_SERVER: _ssh_server,
+    AssetKind.SSH_ALGORITHM: _ssh_algorithm,
+    AssetKind.SSH_HOST_KEY: _ssh_host_key,
 }
 
 
@@ -350,6 +466,19 @@ def _not_scanned(target: str) -> Component:
     return comp
 
 
+def _build(primary: Observation) -> list[Component] | None:
+    """The components of an observation; None for a row of an older or damaged database that lacks a value they
+    need, or holds one of another type."""
+    builder = BUILDERS[primary.kind] if primary.determined else _undetermined
+    try:
+        components = builder(primary)
+        for comp in components:
+            hash(comp)  # the library accepts any value, and only fails when it stores the component
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return components
+
+
 def build_bom(observations: Sequence[Observation], run: RunInfo,
               state: RunState = RunState(RunStatus.UNKNOWN)) -> Bom:
     groups: dict[str, list[Observation]] = {}
@@ -358,10 +487,13 @@ def build_bom(observations: Sequence[Observation], run: RunInfo,
 
     components: dict[str, Component] = {}
     evidence_obs: dict[str, list[Observation]] = {}
-    for group in groups.values():
-        primary = _primary(group)
-        builder = BUILDERS[primary.kind] if primary.determined else _undetermined
-        for comp in builder(primary):
+    for key, group in groups.items():
+        built = _build(_primary(group))
+        if built is None:  # as in the report: a gap, which does not cost the rest of the inventory
+            group = groups[key] = [replace(o, determined=False, attributes={
+                "reason": "stored observation could not be read"}) for o in group]
+            built = _undetermined(_primary(group))
+        for comp in built:
             ref = comp.bom_ref.value
             components.setdefault(ref, comp)
             evidence_obs.setdefault(ref, []).extend(group)

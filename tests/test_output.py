@@ -5,24 +5,24 @@ import pytest
 from cbom.output import OutputError, output_error, remove_output, write_output
 
 
-def test_new_file_follows_the_umask_and_leaves_nothing_else(tmp_path):
-    old = os.umask(0o027)
+def test_new_file_is_for_its_owner_only_and_leaves_nothing_else(tmp_path):
+    old = os.umask(0o022)
     try:
         write_output(tmp_path / "c.json", "é\n")
     finally:
         os.umask(old)
     assert (tmp_path / "c.json").read_text(encoding="utf-8") == "é\n"
-    assert (tmp_path / "c.json").stat().st_mode & 0o777 == 0o640
+    assert (tmp_path / "c.json").stat().st_mode & 0o777 == 0o600
     assert [p.name for p in tmp_path.iterdir()] == ["c.json"]
 
 
 def test_replaced_file_keeps_its_permissions_and_its_link(tmp_path):
     real, link = tmp_path / "real.json", tmp_path / "link.json"
     real.write_text("old")
-    real.chmod(0o600)
+    real.chmod(0o644)
     link.symlink_to(real)
     write_output(link, "new")
-    assert link.is_symlink() and real.read_text() == "new" and real.stat().st_mode & 0o777 == 0o600
+    assert link.is_symlink() and real.read_text() == "new" and real.stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.parametrize("error,raised", [(OSError("disk full"), OutputError), (KeyboardInterrupt(), KeyboardInterrupt)])
