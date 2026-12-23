@@ -84,6 +84,22 @@ def test_no_answer_to_tls13_is_not_a_refusal(leaf):
     assert not {"tls-no-13", "pqc-none"} & {f.rule.id for f in evaluate(obs)}
 
 
+@pytest.mark.parametrize("mode, refused", [("pq-mute", False), ("pq-refused", True)])
+def test_no_answer_to_post_quantum_groups_is_not_a_refusal(leaf, mode, refused):
+    with serve(*leaf, mode=mode) as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target], FAST))
+    groups = [o for o in obs if o.kind is AssetKind.TLS_GROUP]
+    assert any(o.determined and o.attributes["pqc"] == "none" for o in groups)
+    assert not any(o.determined and o.attributes["pqc"] != "none" for o in groups)
+    reasons = [o.attributes["reason"] for o in groups if not o.determined]
+    assert ("pqc-none" in {f.rule.id for f in evaluate(obs)}) is refused
+    if refused:
+        assert reasons == []
+    else:
+        assert len(reasons) == 1 and reasons[0].startswith("no clear answer to post-quantum key exchange: ")
+
+
 def test_size_of_the_dh_parameters_is_recorded(leaf, tmp_path):
     params = tmp_path / "dh.pem"
     params.write_bytes(dh.DHParameterNumbers(_P1, 2).parameters().parameter_bytes(

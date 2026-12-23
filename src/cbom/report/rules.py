@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-RULES_VERSION = "2026-12-23"
+RULES_VERSION = "2026-12-23.2"
 
 
 class Level(StrEnum):
@@ -88,6 +88,11 @@ RULES: tuple[Rule, ...] = (
          "ou modifiés sur le trajet.",
          "Installez un certificat et activez STARTTLS sur le serveur listé.",
          (_rfc(3207, "§1 et §3"),)),
+    Rule("spf-all", Level.HIGH, "SPF qui autorise tous les serveurs",
+         "L'enregistrement SPF se termine par « +all » : n'importe quel serveur peut envoyer des courriels au nom du "
+         "domaine et passer la vérification SPF, donc aussi DMARC quand il s'appuie sur elle.",
+         "Listez les serveurs d'envoi légitimes, puis terminez l'enregistrement par « ~all » ou « -all ».",
+         (_rfc(7208, "§5.1 et annexe A.1"),)),
     Rule("cert-expired", Level.HIGH, "Certificat expiré",
          "La date de fin de validité était dépassée au moment du scan. Les navigateurs et les applications "
          "qui vérifient le certificat refusent la connexion ou affichent une alerte.",
@@ -174,17 +179,26 @@ RULES: tuple[Rule, ...] = (
          "Retirez les MAC hmac-md5 et umac-64 de la directive MACs et gardez hmac-sha2-256-etm@openssh.com "
          "ou hmac-sha2-512-etm@openssh.com.",
          (_anssi_ssh("R15"), _anssi_crypto("RègleMAC.1 et RègleMAC.3"))),
-    Rule("cert-expiring", Level.MEDIUM, "Certificat expirant dans les 30 jours",
-         "Sans renouvellement, les connexions seront refusées ou signalées comme non sûres dès la date indiquée. "
-         "Si le renouvellement est automatique, cette échéance peut être normale.",
+    Rule("cert-expiring", Level.MEDIUM, "Certificat proche de son expiration",
+         "Il reste moins de 30 jours et moins du quart de la durée de vie du certificat, alors qu'un renouvellement "
+         "automatique a normalement lieu quand il en reste un tiers. Sans renouvellement, les connexions seront "
+         "refusées ou signalées comme non sûres dès la date indiquée.",
          "Vérifiez que le renouvellement automatique fonctionne ; sinon, renouvelez le certificat avant la date "
          "indiquée.",
-         (_rfc(5280, "§4.1.2.5"),)),
+         (_rfc(5280, "§4.1.2.5"),
+          Source("Let's Encrypt, Integration Guide", "When to Renew",
+                 "https://letsencrypt.org/docs/integration-guide/"))),
     Rule("tls-no-pfs", Level.MEDIUM, "Suites TLS sans confidentialité persistante",
          "Ces suites n'utilisent pas d'échange de clés ECDHE ou DHE, celui qui protège les échanges passés. Avec "
          "un échange RSA, quiconque obtient un jour la clé du serveur peut déchiffrer le trafic déjà enregistré.",
          "Retirez les suites listées et ne gardez que des suites ECDHE ou, à défaut, DHE.",
          (_anssi_tls("R6"),)),
+    Rule("spf-none", Level.MEDIUM, "SPF absent ou neutre",
+         "Rien n'indique aux messageries quels serveurs ont le droit d'envoyer des courriels au nom du domaine. Un "
+         "résultat neutre est traité comme une absence de SPF.",
+         "Publiez un enregistrement SPF qui liste les serveurs d'envoi et se termine par « ~all » ou « -all ». Pour "
+         "un domaine qui n'envoie pas de courriel : « v=spf1 -all ».",
+         (_rfc(7208, "§4.7, §8.1, §8.2 et §10.1.2"),)),
     Rule("dmarc-weak", Level.MEDIUM, "DMARC absent ou limité à l'observation",
          "Sans règle DMARC valide, ou avec « p=none », rien ne demande aux messageries de bloquer les courriels qui "
          "usurpent votre domaine. Si l'enregistrement est absent, un domaine parent non vérifié par ce scan peut "
@@ -203,6 +217,12 @@ RULES: tuple[Rule, ...] = (
          "donc pas vérifier les réponses, et DNSSEC n'apporte en pratique aucune protection.",
          "Transmettez l'enregistrement DS à votre bureau d'enregistrement ou au gestionnaire de la zone parente.",
          (_rfc(4035, "§2.4 et §5.2"),)),
+    Rule("dnssec-obsolete", Level.MEDIUM, "DNSSEC fondé sur SHA-1 ou un algorithme abandonné",
+         "Ces algorithmes ne doivent plus servir à signer une zone. Les résolveurs doivent traiter comme non "
+         "protégées les réponses signées seulement avec SHA-1 : DNSSEC n'apporte alors plus de protection.",
+         "Passez la zone à ECDSAP256SHA256 (algorithme 13) en suivant la procédure de changement d'algorithme de "
+         "votre hébergeur DNS, et publiez un enregistrement DS en SHA-256 (type 2).",
+         (_rfc(9905, "§2"), _rfc(8624, "§3.1 et §3.3"))),
     Rule("rsa-2030", Level.INFO, "Clé RSA à remplacer avant 2031",
          "Les clés RSA de 2048 à 3071 bits restent admises jusqu'à la fin de 2030. À partir de 2031, l'ANSSI "
          "demande au moins 3072 bits.",

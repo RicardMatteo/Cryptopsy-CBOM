@@ -105,7 +105,6 @@ La base contient les données brutes du client : elle ne se livre pas et ne se c
 - Une seule adresse IP est inventoriée par nom.
 - DKIM : seuls les sélecteurs courants sont testés. Ne rien trouver ne prouve pas l'absence de DKIM.
 - Un second certificat (RSA et ECDSA) n'est cherché qu'en TLS 1.2.
-- Un groupe post-quantique resté sans réponse est vu comme refusé.
 
 ## Développement
 

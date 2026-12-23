@@ -9,9 +9,13 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.utils import CryptographyDeprecationWarning
 from cryptography.x509 import Certificate, DNSName, DuplicateExtension, UnsupportedGeneralNameType
+from nassl.base_ssl_client import ClientCertificateRequested
 from nassl.ephemeral_key_info import DhEphemeralKeyInfo, OpenSslGroupTypeEnum
+from nassl.errors import OpenSSLError
+from nassl.tls_version_enum import TlsVersionEnum
 from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerNetworkConfiguration,
                     ServerNetworkLocation, ServerScanRequest)
+from sslyze.connection_helpers.tls_connection import OpenSslVersionEnum
 from sslyze.errors import (
     ConnectionToServerFailed, ConnectionToServerTimedOut, ServerRejectedConnection,
     ServerRejectedOpportunisticTlsNegotiation, ServerRejectedTlsHandshake,
@@ -19,6 +23,7 @@ from sslyze.errors import (
 from sslyze.plugins.scan_commands import ScanCommand
 from sslyze.scanner.models import ServerConnectivityStatusEnum, ServerScanResult, ServerScanStatusEnum
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
+from sslyze.server_connectivity import ServerConnectivityInfo
 
 from cbom.collectors.x509 import (
     UnsupportedPublicKeyError, certificate_observation, is_self_signed, matches_host, san_dns)
@@ -217,6 +222,31 @@ def group_observations(attempt, target: Target, observed_at: datetime) -> list[O
     return observations
 
 
+def _unsettled_pq_group(result: ServerScanResult) -> str | None:
+    """A post-quantum group the server did not clearly refuse, when the scanner says it refused them all.
+
+    The scanner counts a group left without answer as refused, and keeps no trace of it: each one is asked again,
+    up to the first that is not refused."""
+    groups = result.scan_result.supported_groups
+    if groups.status is not ScanCommandAttemptStatusEnum.COMPLETED or groups.result.supported_post_quantum_groups:
+        return None
+    server = ServerConnectivityInfo(result.server_location, result.network_configuration, result.connectivity_result)
+    for group in groups.result.rejected_post_quantum_groups or ():
+        connection = server.get_preconfigured_tls_connection(
+            override_tls_version=TlsVersionEnum.TLS_1_3, openssl_version=OpenSslVersionEnum.OPENSSL_4_0_0)
+        connection.ssl_client.set_groups_list([group])
+        try:
+            connection.connect()
+        except (ServerRejectedTlsHandshake, ServerTlsConfigurationNotSupported):
+            continue
+        except (ConnectionToServerFailed, ClientCertificateRequested, OpenSSLError, OSError):
+            pass
+        finally:
+            connection.close()
+        return group.value
+    return None
+
+
 # What the verifier answers when no path leads to a root of the store. Any other failure (a missing extension,
 # a constraint) stops it before that, and does not prove that the authority is unknown.
 _NO_PATH = ("all candidates exhausted with no interior errors", "chain construction exceeds max depth")
@@ -327,8 +357,8 @@ def _others_unchecked(scan) -> bool:
             and not _handshake_timeouts(tls12))
 
 
-def observations_from_result(result: ServerScanResult, target: Target, address: str,
-                             observed_at: datetime) -> list[Observation]:
+def observations_from_result(result: ServerScanResult, target: Target, address: str, observed_at: datetime, *,
+                             unsettled_pq: str | None = None) -> list[Observation]:
     endpoint = f"{target.host}:{target.port}"
     scan = result.scan_result
     observations: list[Observation] = []
@@ -384,6 +414,10 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
         observations.append(undetermined(
             AssetKind.TLS_GROUP, f"tls-group:unknown:{target.uri}", target.uri, SOURCE,
             "TLS 1.3 handshake timed out: its key exchange groups are unknown", observed_at))
+    elif unsettled_pq is not None:
+        observations.append(undetermined(
+            AssetKind.TLS_GROUP, f"tls-group:unknown:{target.uri}", target.uri, SOURCE,
+            f"no clear answer to post-quantum key exchange: {unsettled_pq}", observed_at))
     return observations
 
 
@@ -416,9 +450,10 @@ class TlsCollector:
             with ctx.exclusive(address):  # waiting for the address does not count
                 started = self._clock()
                 result = self._scan(target, address, ctx.settings, started + remaining)
+                unsettled_pq = _unsettled_pq_group(result) if _has_tls(result) else None
                 remaining -= self._clock() - started
             if _has_tls(result):
-                return observations_from_result(result, target, address, ctx.now())
+                return observations_from_result(result, target, address, ctx.now(), unsettled_pq=unsettled_pq)
             failures.append((address, result.connectivity_error_trace))
             if not _never_connected(result):
                 break

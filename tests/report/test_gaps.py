@@ -43,6 +43,7 @@ def gap(kind, key, reason="DNS error: timeout", target=DNS, source="test", detai
     ("scan command error: BUG_IN_SSLYZE", "Le test a échoué"),
     ("non-public address refused: a.example.com: 10.0.0.1", "interne ou réservée"),
     ("time limit of the target reached", "avant la fin de ce test"),
+    ("no clear answer to post-quantum key exchange: X25519MLKEM768", "impossible de dire s'il le refuse"),
     ("connectivity error: time limit of the target reached (tried 192.0.2.1)", "avant qu'une connexion TLS"),
     ("certificate could not be read by the scanner", "n'a pas pu être lu"),
     ("unreadable leaf certificate: bad", "n'a pas pu être lu"),

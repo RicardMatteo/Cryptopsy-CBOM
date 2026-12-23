@@ -59,6 +59,11 @@ def dmarc(domain="example.com", present=True, policy="reject", **kw):
                present=present, **attributes, **kw)
 
 
+def spf(*records, **kw):
+    return obs(AssetKind.MAIL_POLICY, "spf:example.com", DNS, policy="spf", domain="example.com",
+               present=bool(records), records=list(records), **kw)
+
+
 def zone(ds_records=(), present=True, **kw):
     return obs(AssetKind.DNSSEC_ZONE, "dnssec:example.com", DNS, domain="example.com", present=present,
                ds_records=None if ds_records is None else list(ds_records), **kw)
@@ -78,7 +83,12 @@ def dane(dnssec="unsigned", present=True, **kw):
     ("cert-expiring", [cert(not_after=T0 + timedelta(days=10))]),
     ("rsa-short", [cert(size=1024)]),
     ("rsa-short", [dkim()]),
-    *[("rsa-short", [dnskey(algorithm=a)]) for a in (5, 7, 8, 10)],
+    *[("rsa-short", [dnskey(algorithm=a)]) for a in (8, 10)],
+    *[("dnssec-obsolete", [dnskey(size=4096, algorithm=a)]) for a in (5, 7)],
+    *[("dnssec-obsolete", [dnskey(size=None, algorithm=a)]) for a in (1, 3, 6)],
+    ("dnssec-obsolete", [zone(["1 13 1 ab", "2 13 1 cd"])]),
+    *[("spf-all", [spf(r)]) for r in ("v=spf1 +all", "v=spf1 all", "V=SPF1 mx ALL -all", "v=spf1 all redirect=x.fr")],
+    *[("spf-none", [spf(*r)]) for r in ([], ["v=spf1 mx ?all"], ["v=spf1 mx"], ["v=spf1"])],
     ("cert-weak-hash", [cert(signature=SHA1)]),
     ("cert-weak-hash", [cert(signature={"name": "ecdsa-with-SHA1"}, position="intermediate")]),
     ("cert-weak-hash", [cert(signature={"name": "md5WithRSAEncryption"})]),
@@ -124,7 +134,10 @@ def test_rule_triggers_alone(rule, observations):
     [dmarc(policy="quarantine")],
     [dmarc(policy="Reject")],
     [obs(AssetKind.MAIL_POLICY, "dmarc:example.com", DNS, policy="dmarc", domain="example.com", present=True)],
-    [obs(AssetKind.MAIL_POLICY, "spf:example.com", DNS, policy="spf", domain="example.com", present=False)],
+    *[[spf(r)] for r in ("v=spf1 mx -all", "v=spf1 include:_spf.example.net ~all", "v=spf1 redirect=_spf.example.net",
+                         "v=spf1 -include:ip4._spf.example.com +all", "v=spf1 a:all.example.com -all")],
+    [zone(["1 13 1 ab", "1 13 2 cd"])],
+    [zone(["odd"])],
     [dkim(size=None, revoked=True)],
     [dnskey(size=256, algorithm=13)],
     [protocol("TLSv1.2", "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_PSK_DHE_WITH_AES_128_CCM_8"), TLS13],
@@ -186,6 +199,14 @@ def test_certificate_is_named_without_common_name():
 ])
 def test_expiry_boundaries(not_after, expected):
     assert ids(cert(not_after=not_after)) == expected
+
+
+@pytest.mark.parametrize("lifetime, left, expected", [
+    (90, 23, set()), (90, 22, {"cert-expiring"}), (47, 15, set()), (47, 11, {"cert-expiring"}),
+    (6, 3, set()), (6, 1, {"cert-expiring"}), (398, 31, set()), (398, 30, {"cert-expiring"})])
+def test_expiry_notice_follows_the_lifetime_of_the_certificate(lifetime, left, expected):
+    end = T0 + timedelta(days=left)
+    assert ids(cert(not_after=end, not_before=(end - timedelta(days=lifetime)).isoformat())) == expected
 
 
 @pytest.mark.parametrize("make", [cert, dkim, dnskey])
@@ -337,7 +358,7 @@ def test_self_signed_leaf_with_sha1_is_reported():
 
 @pytest.mark.parametrize("size, rule", [(1024, "rsa-short"), (2048, "rsa-2030")])
 def test_rsamd5_is_rsa(size, rule):
-    assert ids(dnskey(size=size, algorithm=1)) == {rule}
+    assert ids(dnskey(size=size, algorithm=1)) == {rule, "dnssec-obsolete"}
 
 
 @pytest.mark.parametrize("parent, expected", [

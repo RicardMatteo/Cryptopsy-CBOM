@@ -1,6 +1,6 @@
 """Apply the rules to the observations of a run. An undetermined observation never triggers a rule."""
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -9,10 +9,12 @@ from cbom.report.rules import RULES, Rule
 from cbom.report.values import flag, mapping, mappings, number, partial_gaps, text, texts, truncated_list
 
 EXPIRY_NOTICE = timedelta(days=30)
+_LIFETIME_LEFT = 4  # automatic renewal is due with a third of the lifetime left: below a quarter, it is late
 _SSL = ("SSLv2", "SSLv3")
 _OLD_TLS = ("TLSv1.0", "TLSv1.1")
 _BEFORE_TLS13 = (*_SSL, *_OLD_TLS, "TLSv1.2")
 _DNSSEC_RSA = (1, 5, 7, 8, 10)  # RSAMD5, RSASHA1, RSASHA1-NSEC3-SHA1, RSASHA256, RSASHA512
+_DNSSEC_OBSOLETE = {1: "RSAMD5", 3: "DSA", 5: "RSASHA1", 6: "DSA-NSEC3-SHA1", 7: "RSASHA1-NSEC3-SHA1"}
 # RFC 9989 section 4.10.1: p=none when the record has a valid rua, no DMARC processing otherwise.
 _AS_NONE = "équivaut au mieux à « p=none »"
 
@@ -71,15 +73,18 @@ def _sent_root(o: Observation) -> bool:
     return position is not None and position != "leaf" and text(attrs, "subject") == text(attrs, "issuer")
 
 
+def _date(attrs: Mapping, name: str) -> datetime | None:
+    try:
+        date = datetime.fromisoformat(text(attrs, name) or "")
+    except ValueError:  # damaged row: the date is unknown
+        return None
+    return date if date.tzinfo else date.replace(tzinfo=UTC)
+
+
 def _expiry(observations: Sequence[Observation]) -> Iterator[tuple[Observation, datetime]]:
     for o in _known(observations, AssetKind.CERTIFICATE):
-        if _sent_root(o):
-            continue
-        try:
-            not_after = datetime.fromisoformat(text(o.attributes, "not_after") or "")
-        except ValueError:  # damaged row: the date is unknown
-            continue
-        yield o, not_after if not_after.tzinfo else not_after.replace(tzinfo=UTC)
+        if not _sent_root(o) and (not_after := _date(o.attributes, "not_after")) is not None:
+            yield o, not_after
 
 
 def _cert_expired(observations):
@@ -90,7 +95,9 @@ def _cert_expired(observations):
 
 def _cert_expiring(observations):
     for o, not_after in _expiry(observations):
-        if o.observed_at <= not_after <= o.observed_at + EXPIRY_NOTICE:
+        not_before = _date(o.attributes, "not_before")
+        notice = EXPIRY_NOTICE if not_before is None else min(EXPIRY_NOTICE, (not_after - not_before) / _LIFETIME_LEFT)
+        if o.observed_at <= not_after <= o.observed_at + notice:
             yield _place(certificate_name(o), f"expire le {not_after:%d/%m/%Y}", o)
 
 
@@ -227,6 +234,48 @@ def _tls_no_pfs(observations):
             yield _place(version, ", ".join(static), o)
 
 
+_SPF_ALL = re.compile(r"([+?~-]?)all")
+
+
+def _spf_default(record: str) -> str | None:
+    """What the record says of a sender it does not name: "+", "?", "~" or "-"; None when another record decides
+    (redirect=), or when the senders refused before a final "+all" do."""
+    terms = [term.lower() for term in record.split()[1:]]
+    for index, term in enumerate(terms):
+        if found := _SPF_ALL.fullmatch(term):  # the terms after it are ignored
+            qualifier = found[1] or "+"
+            refused = any(t.startswith(("-", "~", "?")) for t in terms[:index])
+            return None if qualifier == "+" and refused else qualifier
+    return None if any(t.startswith("redirect=") for t in terms) else "?"
+
+
+def _spf(observations: Sequence[Observation]) -> Iterator[tuple[Observation, str, str | None]]:
+    """(observation, domain, record) per domain whose SPF was read; the record is None when there is none."""
+    for o in _known(observations, AssetKind.MAIL_POLICY):
+        domain, present = text(o.attributes, "domain"), flag(o.attributes, "present")
+        if text(o.attributes, "policy") != "spf" or domain is None:
+            continue
+        records = texts(o.attributes, "records")
+        if present is False:
+            yield o, domain, None
+        elif present and records and len(records) == 1:
+            yield o, domain, records[0]
+
+
+def _spf_all(observations):
+    for o, domain, record in _spf(observations):
+        if record is not None and _spf_default(record) == "+":
+            yield _place(domain, "« +all » : tout serveur est autorisé", o)
+
+
+def _spf_none(observations):
+    for o, domain, record in _spf(observations):
+        if record is None:
+            yield _place(domain, "aucun enregistrement SPF", o)
+        elif _spf_default(record) == "?":
+            yield _place(domain, "SPF neutre envers les serveurs non listés (« ?all », ou pas de « all »)", o)
+
+
 def _dmarc_unknown(observations: Sequence[Observation]) -> Iterator[str]:
     """Domains whose DMARC lookup did not succeed: such a gap has no `domain` attribute."""
     for o in observations:
@@ -313,6 +362,19 @@ def _dnssec_no_ds(observations):
     for o in _known(observations, AssetKind.DNSSEC_ZONE):
         if flag(o.attributes, "present") and texts(o.attributes, "ds_records") == ():  # None: lookup failed
             yield _place(text(o.attributes, "domain") or o.key, "clés publiées, aucun DS chez le parent", o)
+
+
+def _dnssec_obsolete(observations):
+    for o in _known(observations, AssetKind.DNSSEC_KEY):
+        if (name := _DNSSEC_OBSOLETE.get(number(o.attributes, "algorithm"))) is not None:
+            tag = number(o.attributes, "key_tag")
+            yield _place(f"DNSKEY {text(o.attributes, 'domain') or '?'} {text(o.attributes, 'role') or '?'} "
+                         f"{'?' if tag is None else tag}", f"algorithme {name}", o)
+    for o in _known(observations, AssetKind.DNSSEC_ZONE):
+        records = [r.split() for r in texts(o.attributes, "ds_records") or ()]  # key tag, algorithm, digest type, digest
+        # A SHA-1 digest beside a stronger one is ignored by resolvers.
+        if flag(o.attributes, "present") and records and all(len(r) == 4 and r[2] == "1" for r in records):
+            yield _place(text(o.attributes, "domain") or o.key, "enregistrements DS en SHA-1 seulement", o)
 
 
 _SSH_KINDS = (AssetKind.SSH_SERVER, AssetKind.SSH_ALGORITHM, AssetKind.SSH_HOST_KEY)
@@ -442,10 +504,13 @@ CONDITIONS: dict[str, Condition] = {
     "tls-anon": _tls_suites(frozenset({"anon"})),
     "tls-dh-weak": _tls_dh_weak,
     "mail-no-starttls": _mail_no_starttls,
+    "spf-all": _spf_all,
     "tls-no-pfs": _tls_no_pfs,
+    "spf-none": _spf_none,
     "dmarc-weak": _dmarc_weak,
     "tlsa-unsigned": _tlsa_unsigned,
     "dnssec-no-ds": _dnssec_no_ds,
+    "dnssec-obsolete": _dnssec_obsolete,
     "ssh-v1": _ssh_v1,
     "ssh-kex-weak": _ssh_names("kex", "Échange de clés SSH", _weak_kex),
     "ssh-cipher-weak": _ssh_names("cipher", "Chiffrements SSH",

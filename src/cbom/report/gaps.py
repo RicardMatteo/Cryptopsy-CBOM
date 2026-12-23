@@ -45,6 +45,8 @@ _REASONS = (
                                      "impossible de dire s'il les accepte."),
     ("TLS 1.3 handshake timed out", "Le serveur n'a pas répondu aux propositions TLS 1.3 : ses groupes d'échange de "
                                     "clés dans cette version, dont les post-quantiques, restent inconnus."),
+    ("no clear answer to post-quantum", "Le serveur, ou un équipement placé devant lui, n'a pas répondu à un échange de "
+                                        "clés post-quantique : impossible de dire s'il le refuse."),
     ("chain validation inconclusive", "La vérification de la chaîne de certificats a échoué pour une raison qui ne "
                                       "permet pas de dire si l'autorité est reconnue."),
     ("certificate could not be read", "Le certificat n'a pas pu être lu."),
