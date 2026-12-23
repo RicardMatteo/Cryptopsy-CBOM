@@ -30,8 +30,9 @@ from cbom.net.crtsh import fetch_ct_names
 from cbom.net.dns import DnsPythonResolver, ResolverConfigurationError
 from cbom.net.mtasts import fetch_mta_sts_policy
 from cbom.output import OutputError, is_special, output_error, path_error, remove_output, write_output
+from cbom.report import data
 from cbom.report.html import render
-from cbom.report.model import build_report
+from cbom.report.model import Report, build_report
 from cbom.report.rules import Level
 
 EXIT_USAGE = 1
@@ -68,6 +69,17 @@ def _write_cbom(observations: Sequence[Observation], run: RunInfo, state: RunSta
 def _write_report(observations: Sequence[Observation], run: RunInfo, state: RunState, output: Path) -> str:
     report = build_report(observations, run, state)
     write_output(output, render(report))
+    return _findings_summary(report, output)
+
+
+def _write_findings(as_csv: bool, observations: Sequence[Observation], run: RunInfo, state: RunState,
+                    output: Path) -> str:
+    report = build_report(observations, run, state)
+    write_output(output, data.to_csv(report) if as_csv else data.to_json(report, run))
+    return _findings_summary(report, output)
+
+
+def _findings_summary(report: Report, output: Path) -> str:
     counts = dict(report.counts)
     unverified = sum(c.unverified for c in report.coverage)
     return (f"{len(report.findings)} findings ({counts[Level.HIGH]} high, {counts[Level.MEDIUM]} medium, "
@@ -198,6 +210,29 @@ def _report(args: argparse.Namespace) -> int:
     return _from_stored_run(args, _write_report)
 
 
+def _findings(args: argparse.Namespace) -> int:
+    as_csv = args.format == "csv" or args.format is None and args.output.suffix.lower() == ".csv"
+    return _from_stored_run(args, partial(_write_findings, as_csv))
+
+
+def _runs(args: argparse.Namespace) -> int:
+    if not args.db.is_file():
+        print(f"no such database: {args.db}", file=sys.stderr)
+        return EXIT_USAGE
+    store = ObservationStore.open_read_only(args.db)
+    try:
+        runs = [(run, store.run_state(run.run_id)) for run in reversed(store.runs())]
+    finally:
+        store.close()
+    if not runs:
+        print(f"no scan run in {args.db}", file=sys.stderr)
+        return EXIT_USAGE
+    for run, state in runs:
+        done = "targets not recorded" if state.status is RunStatus.UNKNOWN else _targets_done(state)
+        print(f"{run.run_id}  {run.started_at.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC  {state.status:<10}  {done}")
+    return 0
+
+
 def _from_stored_run(args: argparse.Namespace,
                      write: Callable[[Sequence[Observation], RunInfo, RunState, Path], str]) -> int:
     """Load one stored run, read-only, and write what `write` makes of it; never scans."""
@@ -279,6 +314,17 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--run", metavar="RUN_ID")
     p.set_defaults(func=_report)
+
+    p = sub.add_parser("findings", help="write the findings of the report as JSON or CSV")
+    p.add_argument("--db", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--format", choices=("json", "csv"), help="default: csv for an output named *.csv, json otherwise")
+    p.add_argument("--run", metavar="RUN_ID")
+    p.set_defaults(func=_findings)
+
+    p = sub.add_parser("runs", help="list the scan runs of a database, the latest first")
+    p.add_argument("--db", type=Path, required=True)
+    p.set_defaults(func=_runs)
     return parser
 
 

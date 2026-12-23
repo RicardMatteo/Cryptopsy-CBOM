@@ -114,7 +114,7 @@ cbom export --db client.sqlite --output cbom.json              # dernier run
 cbom export --db client.sqlite --output cbom.json --run RUN_ID # run précis
 ```
 
-L'export est déterministe : mêmes observations, même fichier octet pour octet. Le `RUN_ID` figure dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Pendant un scan, l'export montre la base à un instant précis. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
+L'export est déterministe : mêmes observations, même fichier octet pour octet. `cbom runs --db client.sqlite` liste les runs de la base, le plus récent d'abord : `RUN_ID`, date, état (`complete`, `incomplete` ou `unknown`) et cibles terminées. Le `RUN_ID` figure aussi dans `metadata.properties` (`cbom:run_id`) du CBOM. La base n'est pas modifiée. Pendant un scan, l'export montre la base à un instant précis. Si le run est incomplet, ou si rien ne prouve qu'il est complet, un avertissement est affiché sur stderr (code retour 0).
 
 ### 5. Rapport client
 
@@ -138,9 +138,22 @@ Les textes lus sur le réseau sont affichés comme du texte, jamais interprété
 
 PDF : ouvrir le fichier dans un navigateur, Imprimer, Enregistrer au format PDF.
 
+### 6. Constats pour d'autres outils
+
+```
+cbom findings --db client.sqlite --output constats.json
+cbom findings --db client.sqlite --output constats.csv
+```
+
+Les constats du rapport, avec les mêmes règles, options et avertissements. Le format suit l'extension (`.csv`, sinon JSON) ; `--format json` ou `--format csv` l'impose, par exemple vers `/dev/stdout`.
+
+- **JSON**, pour les scripts : `findings` (règle, niveau `high`, `medium` ou `info`, action, sources, et `places` : où le constat a été fait) et `not_verified`. Les valeurs observées y sont exactes.
+- **CSV**, pour un tableur : une ligne par endroit, séparateur `;`, UTF-8 avec BOM (Excel en français l'ouvre directement). Une valeur qui commence par `=`, `+`, `-` ou `@` est précédée d'une apostrophe : lue sur le réseau, elle ne doit pas devenir une formule.
+- Les deux contiennent les points non vérifiés (`not_verified`, ou lignes `not-verified`) : une cible sans constat mais non vérifiée n'est pas une cible saine.
+
 Les règles (condition, niveau, explication, action, source) sont dans `src/cbom/report/rules.py` et `src/cbom/report/findings.py`. Leur version figure en bas du rapport.
 
-Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export et report, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire, aucun serveur DNS configuré sur le poste, CBOM non conforme au schéma), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
+Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export, report, findings et runs, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire, aucun serveur DNS configuré sur le poste, CBOM non conforme au schéma), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
 
 ## Lire le CBOM
 

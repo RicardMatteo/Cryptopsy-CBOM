@@ -314,6 +314,54 @@ def test_partial_gaps_show_in_the_progress_line_and_the_summary(tmp_path, capsys
     assert " (1 undetermined, 1 partial) -> " in capsys.readouterr().out
 
 
+def test_runs_lists_the_latest_first_with_what_each_completed(tmp_path, interrupted, capsys):
+    db = tmp_path / "m.sqlite"
+    make_old_database(db)
+    interrupted()
+    interrupted()
+    capsys.readouterr()
+    store = ObservationStore(db)
+    known = [r.run_id for r in store.runs()]
+    store.close()
+    before = db.read_bytes()
+    assert main(["runs", "--db", str(db)]) == 0
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    assert captured.err == "" and [line.split()[0] for line in lines] == known[::-1]
+    by_run = {line.split()[0]: line for line in lines}
+    assert by_run[OLD_RUN].endswith("unknown     targets not recorded")
+    assert sum(line.endswith("incomplete  1/3 targets completed") for line in lines) == 2
+    assert db.read_bytes() == before
+
+
+def test_runs_without_any_run_or_database_fails(tmp_path, capsys):
+    assert main(["runs", "--db", str(tmp_path / "no.sqlite")]) == 1
+    assert one_error_line(capsys).startswith("no such database")
+    ObservationStore(tmp_path / "m.sqlite").close()
+    assert main(["runs", "--db", str(tmp_path / "m.sqlite")]) == 1
+    assert one_error_line(capsys).startswith("no scan run in")
+    assert not (tmp_path / "no.sqlite").exists()
+
+
+@pytest.mark.parametrize("name, options, is_csv", [
+    ("f.json", [], False), ("f.CSV", [], True), ("f.txt", [], False), ("f.csv", ["--format", "json"], False),
+    ("f", ["--format", "csv"], True)])
+def test_findings_format_follows_the_option_then_the_name(tmp_path, interrupted, capsys, name, options, is_csv):
+    interrupted()
+    capsys.readouterr()
+    out = tmp_path / name
+    assert main(["findings", "--db", str(tmp_path / "m.sqlite"), "--output", str(out), *options]) == 0
+    captured = capsys.readouterr()
+    assert "is incomplete" in captured.err and " not verified -> " in captured.out
+    text = out.read_text(encoding="utf-8")
+    if is_csv:
+        assert text.startswith("\ufefftype;level;rule;") and "tls://localhost:3" in text
+    else:
+        doc = json.loads(text)
+        assert doc["run_status"] == "incomplete"
+        assert "tls://localhost:3" in {g["target"] for g in doc["not_verified"]}
+
+
 def one_error_line(capsys):
     captured = capsys.readouterr()
     (line,) = captured.err.splitlines()
