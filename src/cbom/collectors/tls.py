@@ -393,6 +393,12 @@ class TlsCollector:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
+        # The bundled trust stores hold certificates with a non-positive serial number; the warning is harmless
+        # noise for an inventory. Nothing else is silenced. Set once: warnings.catch_warnings is not for threads.
+        warnings.filterwarnings(
+            "ignore", message="Parsed a serial number which wasn't positive",
+            category=CryptographyDeprecationWarning,
+            module=r"sslyze\.plugins\.certificate_info\.trust_stores\.trust_store")
 
     def collect(self, target: Target, ctx: CollectorContext) -> list[Observation]:
         ctx.guard.check(target)
@@ -402,12 +408,15 @@ class TlsCollector:
         except NameResolutionError as exc:
             return [undetermined(AssetKind.SERVICE, f"service:{target.uri}", target.uri, SOURCE,
                                  exc.cause, ctx.now())]
-        deadline = self._clock() + ctx.settings.target_timeout_s
+        remaining = ctx.settings.target_timeout_s
         failures = []
         for address in addresses[:MAX_ADDRESSES]:
-            if failures and self._clock() >= deadline:
+            if failures and remaining <= 0:
                 break
-            result = self._scan(target, address, ctx.settings, deadline)
+            with ctx.exclusive(address):  # waiting for the address does not count
+                started = self._clock()
+                result = self._scan(target, address, ctx.settings, started + remaining)
+                remaining -= self._clock() - started
             if _has_tls(result):
                 return observations_from_result(result, target, address, ctx.now())
             failures.append((address, result.connectivity_error_trace))
@@ -428,15 +437,7 @@ class TlsCollector:
         configuration.limit(location, self._clock, deadline)
         request = ServerScanRequest(server_location=location, network_configuration=configuration,
                                     scan_commands=_SCAN_ORDER)
-        with warnings.catch_warnings():
-            # The bundled trust stores hold certificates with a non-positive serial number;
-            # the warning is harmless noise for an inventory. Nothing else is silenced.
-            warnings.filterwarnings(
-                "ignore", message="Parsed a serial number which wasn't positive",
-                category=CryptographyDeprecationWarning,
-                module=r"sslyze\.plugins\.certificate_info\.trust_stores\.trust_store")
-            scanner = Scanner(per_server_concurrent_connections_limit=1,
-                              concurrent_server_scans_limit=1)
-            scanner.queue_scans([request])
-            (result,) = scanner.get_results()
+        scanner = Scanner(per_server_concurrent_connections_limit=1, concurrent_server_scans_limit=1)
+        scanner.queue_scans([request])
+        (result,) = scanner.get_results()
         return result

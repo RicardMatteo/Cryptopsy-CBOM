@@ -183,6 +183,55 @@ def test_read_only_store_sees_one_state_while_a_scan_goes_on(tmp_path):
     scan.close()
 
 
+def test_a_restarted_target_only_shows_its_last_attempt(tmp_path):
+    store, run_id = planned_store(tmp_path, A, B)
+    store.append(run_id, make_observation(key="done", target=A))
+    store.complete_target(run_id, A, T0)
+    for attempt in ("first", "second"):
+        store.append(run_id, make_observation(key=attempt, target=B))
+        assert [o.key for o in store.observations(run_id)] == ["done", attempt]
+        store.restart_missing(run_id, T0)
+        store.restart_missing(run_id, T0)  # nothing new to set aside
+        assert [o.key for o in store.observations(run_id)] == ["done"]
+    store.append(run_id, make_observation(key="last", target=B))
+    store.close()
+    store = ObservationStore.open_read_only(tmp_path / "m.sqlite")
+    assert [o.key for o in store.observations(run_id)] == ["done", "last"]
+    store.close()
+    con = sqlite3.connect(tmp_path / "m.sqlite")  # the evidence is all there, and stays
+    assert con.execute("SELECT count(*) FROM observations").fetchone() == (4,)
+    for sql in ("DELETE FROM target_restarts", "UPDATE target_restarts SET after_id = 0"):
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            con.execute(sql)
+    con.close()
+
+
+def test_restart_leaves_the_other_runs_alone(tmp_path):
+    store, run_id = planned_store(tmp_path, A)
+    other = store.start_run("t", T0, [A]).run_id
+    for run in (run_id, other):
+        store.append(run, make_observation(key="k", target=A))
+    store.restart_missing(run_id, T0)
+    assert store.observations(run_id) == [] and len(store.observations(other)) == 1
+
+
+def test_run_cannot_be_resumed_while_a_scan_goes_on(tmp_path):
+    path = tmp_path / "m.sqlite"
+    first, second, third = (ObservationStore(path) for _ in range(3))
+    first.lock_for_scan(resume=False)
+    second.lock_for_scan(resume=False)  # two scans may share a database
+    with pytest.raises(sqlite3.OperationalError, match="another scan is using it"):
+        third.lock_for_scan(resume=True)
+    for store in (third, first, second):
+        store.close()
+    resumed, scan = ObservationStore(path), ObservationStore(path)
+    resumed.lock_for_scan(resume=True)
+    with pytest.raises(sqlite3.OperationalError, match="another scan is using it"):
+        scan.lock_for_scan(resume=False)
+    scan.close()
+    resumed.close()
+
+
 REPLACEMENTS = [
     ("runs", "INSERT OR REPLACE INTO runs SELECT run_id, started_at, 'forged' FROM runs"),
     ("runs", "INSERT OR REPLACE INTO runs (rowid, run_id, started_at, targets_text) VALUES (1, 'new', 'x', 'x')"),

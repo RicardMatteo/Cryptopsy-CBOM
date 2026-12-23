@@ -259,14 +259,15 @@ class SshCollector:
         tried = 0
         for address in addresses[:MAX_ADDRESSES]:
             tried += 1
-            try:
-                hello = connections.attempt(lambda: self._transport.hello(address, target.port, timeout_s))
-            except ConnectFailed as exc:
-                failures.setdefault(str(exc) or "connection failed", []).append(address)
-                continue
-            except SshWireError as exc:  # the server answered: no other address
-                return [self._service_gap(target, exc.reason, ctx)]
-            return self._inventory(target, address, hello, connections, ctx)
+            with ctx.exclusive(address):
+                try:
+                    hello = connections.attempt(lambda: self._transport.hello(address, target.port, timeout_s))
+                except ConnectFailed as exc:
+                    failures.setdefault(str(exc) or "connection failed", []).append(address)
+                    continue
+                except SshWireError as exc:  # the server answered: no other address
+                    return [self._service_gap(target, exc.reason, ctx)]
+                return self._inventory(target, address, hello, connections, ctx)
         reasons = [f"{cause} (tried {', '.join(tried_at)})" for cause, tried_at in failures.items()]
         reason = "ssh connection failed: " + "; ".join(reasons)
         if len(addresses) > tried:

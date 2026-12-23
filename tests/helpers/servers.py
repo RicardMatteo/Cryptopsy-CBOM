@@ -79,7 +79,7 @@ def free_port() -> int:
 
 @contextmanager
 def serve(cert_pem: Path, key_pem: Path, mode: str = "tls", ecdsa: tuple[Path, Path] | None = None,
-          dh_params: Path | None = None):
+          dh_params: Path | None = None, address: str = "127.0.0.1"):
     """TLS server for an RSA certificate, and for an ECDSA one as well when `ecdsa` is given. With `dh_params`,
     it also accepts a DHE suite with these parameters, whatever their size."""
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -111,7 +111,7 @@ def serve(cert_pem: Path, key_pem: Path, mode: str = "tls", ecdsa: tuple[Path, P
         daemon_threads = True
         allow_reuse_address = True
 
-    with Server(("127.0.0.1", 0), Handler) as server:
+    with Server((address, 0), Handler) as server:
         state.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

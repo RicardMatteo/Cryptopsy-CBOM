@@ -156,6 +156,57 @@ def test_run_planned_for_other_targets_is_refused_before_any_collection(store):
             run_scan([A, B], [spy], store, run.run_id, make_ctx([A, B]), CountingPacer())
         assert spy.calls == [] and store.observations(run.run_id) == []
 
+def test_jobs_collect_several_targets_at_once_but_never_more(store):
+    import threading
+    targets = [Target("tls", f"h{i}.example.com", 443) for i in range(6)]
+    together, lock, running, peak = threading.Barrier(3, timeout=10), threading.Lock(), [0], [0]
+    class Meeting:
+        name, kinds = "meeting", {"tls": True}
+        def collect(self, target, ctx):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            together.wait()  # passes only when three targets are being collected
+            yield make_observation(target=target.uri, key=target.host)
+            with lock:
+                running[0] -= 1
+    run, pacer, seen = planned(store, *targets), CountingPacer(), []
+    summary = run_scan(targets, [Meeting()], store, run.run_id, make_ctx(targets), pacer, jobs=3,
+                       progress=lambda i, n, target, u, p: seen.append((i, n)))
+    assert peak == [3] and pacer.calls == 6 and summary == ScanSummary(observations=6, undetermined=0)
+    assert seen == [(i, 6) for i in range(1, 7)]
+    assert store.run_state(run.run_id).status is RunStatus.COMPLETE
+
+def test_parallel_scan_counts_failures_per_target(store):
+    run, seen = planned(store, A, B, C), {}
+    summary = run_scan([A, B, C], [SpyCollector(fail_on=B)], store, run.run_id, make_ctx([A, B, C]), CountingPacer(),
+                       jobs=8, progress=lambda i, n, target, u, p: seen.update({target: (u, p)}))
+    assert summary == ScanSummary(observations=3, undetermined=1)
+    assert seen == {A: (0, 0), B: (1, 0), C: (0, 0)}
+
+def test_interrupted_parallel_scan_keeps_what_was_done_and_starts_nothing_else(store):
+    import threading, time
+    gate, finished, calls = threading.Event(), threading.Event(), []
+    class Collector:
+        name, kinds = "c", {"tls": True}
+        def collect(self, target, ctx):
+            calls.append(target)
+            if target == A:
+                gate.wait(10)
+                finished.set()
+                return
+            yield make_observation(target=target.uri, key=target.host)
+            raise KeyboardInterrupt
+    run = planned(store, A, B, C)
+    with pytest.raises(KeyboardInterrupt):
+        run_scan([A, B, C], [Collector()], store, run.run_id, make_ctx([A, B, C]), CountingPacer(), jobs=2)
+    gate.set()
+    assert finished.wait(10)
+    time.sleep(0.1)
+    assert sorted(calls) == [A, B]
+    assert [o.target for o in store.observations(run.run_id)] == [B.uri]
+    assert store.run_state(run.run_id).missing == (A.uri, B.uri, C.uri)
+
 def test_database_error_is_not_blamed_on_the_collector(store, monkeypatch):
     import sqlite3
     real, calls = store.append, []

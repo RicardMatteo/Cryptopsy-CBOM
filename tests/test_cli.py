@@ -5,6 +5,7 @@ import pytest
 from cbom.cli import build_collectors, main
 from cbom.core.collector import kinds_of
 from cbom.core.pacing import ScanSettings
+from cbom.core.scope import Target
 from cbom.core.store import ObservationStore
 from cbom.export.validate import validate_cbom
 from cbom.net.crtsh import CtResult
@@ -12,6 +13,7 @@ from helpers.certs import make_leaf_pem
 from helpers.factories import T0, make_observation
 from helpers.fakes import FakeResolver, ok
 from helpers.olddb import OLD_RUN, make_old_database
+from helpers import servers
 from helpers.servers import free_port, serve
 from helpers.sysresolver import SystemResolver
 
@@ -343,6 +345,105 @@ def test_runs_without_any_run_or_database_fails(tmp_path, capsys):
     assert not (tmp_path / "no.sqlite").exists()
 
 
+@pytest.mark.parametrize("addresses, overlap", [
+    (("127.0.0.1", "127.0.0.2"), True), (("127.0.0.1", "127.0.0.1"), False)])
+def test_jobs_scan_two_servers_at_once_but_one_address_at_a_time(tmp_path, leaf, monkeypatch, addresses, overlap):
+    order = []
+    for name in "ab":
+        monkeypatch.setitem(servers.PREAMBLES, name, lambda sock, name=name: order.append(name) or True)
+    SystemResolver(monkeypatch, {f"{n}.example.com.": [address] for n, address in zip("ab", addresses)})
+    with serve(*leaf, mode="a", address=addresses[0]) as a, serve(*leaf, mode="b", address=addresses[1]) as b:
+        assert scan(tmp_path, f"scope example.com\ntls a.example.com:{a.port}\ntls b.example.com:{b.port}\n",
+                    "--allow-private", "--jobs", "2") == 0
+    assert set(order) == {"a", "b"}
+    changes = sum(x != y for x, y in zip(order, order[1:]))
+    assert changes > 1 if overlap else changes == 1
+    versions = [c for c in json.loads((tmp_path / "cbom.json").read_text())["components"]
+                if c["name"].startswith("TLSv1.2 ")]
+    assert len(versions) == 2
+
+
+def resume(tmp_path, *options):
+    return main(["resume", "--db", str(tmp_path / "m.sqlite"), "--output", str(tmp_path / "cbom.json"),
+                 "--interval", "0", *options])
+
+
+def test_resume_scans_what_is_missing_in_the_same_run(tmp_path, interrupted, capsys, monkeypatch):
+    assert interrupted() == 130
+    run_id = ObservationStore(tmp_path / "m.sqlite").latest_run().run_id
+    capsys.readouterr()
+    calls = []
+    class Collector:
+        name, kinds = "fake", {"tls": True}
+        def collect(self, target, ctx):
+            calls.append(target.port)
+            for approved in (1, 2, 3):  # a check may depend on a target that was completed before
+                ctx.guard.check(Target("tls", "localhost", approved))
+            yield make_observation(key=f"again:{target.uri}", target=target.uri, attributes={
+                "version": "TLSv1.3", "endpoint": f"localhost:{target.port}"})
+    monkeypatch.setattr("cbom.cli.build_collectors", lambda settings, scope=(): [Collector()])
+    assert resume(tmp_path) == 0
+    captured = capsys.readouterr()
+    assert calls == [2, 3]
+    assert captured.err.splitlines() == [
+        f"resuming run {run_id}: 1/3 targets completed", "[1/2] tls://localhost:2 ok", "[2/2] tls://localhost:3 ok"]
+    assert captured.out.startswith("3 observations (0 undetermined) -> ")
+    doc = json.loads((tmp_path / "cbom.json").read_text())
+    assert run_status(tmp_path / "cbom.json") == ["complete"]
+    assert {"name": "cbom:run_id", "value": run_id} in doc["metadata"]["properties"]
+    # The half-finished attempt on the second target no longer counts.
+    assert {c["bom-ref"] for c in doc["components"]} == {
+        "protocol:tls://localhost:1", "again:tls://localhost:2", "again:tls://localhost:3"}
+    assert resume(tmp_path) == 1
+    assert one_error_line(capsys) == f"run {run_id} cannot be resumed: it is complete"
+
+
+def test_resume_can_be_interrupted_and_resumed_again(tmp_path, interrupted, capsys):
+    assert interrupted() == 130
+    assert resume(tmp_path) == 130
+    assert "scan interrupted: 1/3 targets completed" in capsys.readouterr().err
+    refs = [c["bom-ref"] for c in json.loads((tmp_path / "cbom.json").read_text())["components"]]
+    assert sorted(refs) == ["not-scanned:tls://localhost:2", "not-scanned:tls://localhost:3",
+                            "protocol:tls://localhost:1", "protocol:tls://localhost:2"]
+
+
+def stored_run(tmp_path, text, planned, completed=()):
+    store = ObservationStore(tmp_path / "m.sqlite")
+    run = store.start_run(text, T0, planned)
+    for target in completed:
+        store.complete_target(run.run_id, target, T0)
+    store.close()
+    return run.run_id
+
+
+def test_resume_closes_a_run_stopped_just_before_its_end(tmp_path):
+    uri = "tls://localhost:1"
+    stored_run(tmp_path, "scope localhost\ntls localhost:1\n", [uri], [uri])
+    assert resume(tmp_path) == 0
+    assert run_status(tmp_path / "cbom.json") == ["complete"]
+
+
+def test_run_that_cannot_be_resumed_changes_nothing(tmp_path, capsys):
+    db, out = tmp_path / "m.sqlite", tmp_path / "cbom.json"
+    out.write_text("previous")
+    assert resume(tmp_path) == 1
+    assert one_error_line(capsys).startswith("no such database") and not db.exists()
+    make_old_database(db)
+    assert resume(tmp_path) == 1
+    assert one_error_line(capsys).endswith("cannot be resumed: its planned targets were not recorded")
+    assert resume(tmp_path, "--run", "nope") == 1
+    assert one_error_line(capsys).startswith("unknown run nope")
+    stored_run(tmp_path, "scope com\ntls example.com:443\n", ["tls://example.com:443"])
+    assert resume(tmp_path) == 2
+    assert "cannot be resumed: line 1: scope 'com' is a public suffix" in one_error_line(capsys)
+    running = ObservationStore(db)
+    running.lock_for_scan(resume=False)
+    assert resume(tmp_path) == 1
+    assert one_error_line(capsys) == f"error: database {db}: another scan is using it"
+    running.close()
+    assert out.read_text() == "previous"
+
+
 @pytest.mark.parametrize("name, options, is_csv", [
     ("f.json", [], False), ("f.CSV", [], True), ("f.txt", [], False), ("f.csv", ["--format", "json"], False),
     ("f", ["--format", "csv"], True)])
@@ -645,7 +746,8 @@ def test_system_without_dns_server_is_one_error_line(tmp_path, capsys, monkeypat
 @pytest.mark.parametrize("option,value,bounds", [
     *[("--interval", v, "0 and 3600") for v in ("-1", "nan", "inf", "1e400", "3601", "x")],
     *[("--timeout", v, "1 and 300") for v in ("0", "-1", "301", "2.5", "nan")],
-    *[("--target-timeout", v, "10 and 86400") for v in ("9", "86401", "60.5")]])
+    *[("--target-timeout", v, "10 and 86400") for v in ("9", "86401", "60.5")],
+    *[("--jobs", v, "1 and 32") for v in ("0", "33", "x")]])
 def test_option_out_of_bounds_is_refused_before_anything_is_removed(tmp_path, no_scan, capsys, option, value, bounds):
     targets, db, out = tmp_path / "targets.txt", tmp_path / "m.sqlite", tmp_path / "c.json"
     targets.write_text(THREE)

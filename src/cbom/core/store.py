@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sqlite3
@@ -49,12 +50,24 @@ CREATE TABLE IF NOT EXISTS run_completions (
     run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
     finished_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS target_restarts (
+    run_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    after_id INTEGER NOT NULL,
+    restarted_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, target, after_id)
+);
 """
 
 _KEYS = {
     "runs": ("run_id",), "observations": ("id",), "run_targets": ("run_id", "target"),
     "target_completions": ("run_id", "target"), "run_completions": ("run_id",),
+    "target_restarts": ("run_id", "target", "after_id"),
 }
+
+# Observations of an interrupted target, scanned again since: they stay in the database, out of the results.
+_NOT_SUPERSEDED = (" AND NOT EXISTS (SELECT 1 FROM target_restarts r WHERE r.run_id = observations.run_id"
+                   " AND r.target = observations.target AND observations.id <= r.after_id)")
 
 _TRIGGERS = "".join(
     f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table}
@@ -111,6 +124,7 @@ class ObservationStore:
             # Raw client data: for its owner only. SQLite gives its journal the permissions of the database.
             with suppress(OSError):  # SQLite reports the same problem, as a database error
                 os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+        self._path, self._lock = path, None
         self._con = sqlite3.connect(path)
         try:
             # One transaction: an older database is upgraded whole or left as it was.
@@ -130,10 +144,20 @@ class ObservationStore:
         That scan cannot commit meanwhile: read what is needed, then close.
         """
         store = cls.__new__(cls)
+        store._path, store._lock = path, None
         store._con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
         store._con.execute("PRAGMA query_only = ON")
         store._con.execute("BEGIN")
         return store
+
+    def lock_for_scan(self, *, resume: bool) -> None:
+        """Until closed: several scans may write to one database, but a resumed run must not still be going on.
+        The system releases the lock of a process that dies."""
+        self._lock = os.open(self._path, os.O_RDONLY)
+        try:
+            fcntl.flock(self._lock, (fcntl.LOCK_EX if resume else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError as err:
+            raise sqlite3.OperationalError("another scan is using it") from err
 
     def start_run(self, targets_text: str, started_at: datetime, targets: Sequence[str] = ()) -> RunInfo:
         """Record a run with every target it is meant to process: without them its state stays unknown."""
@@ -160,6 +184,17 @@ class ObservationStore:
                  o.confidence.value, o.observed_at.isoformat(), int(o.determined), int(o.weak),
                  json.dumps(o.attributes, sort_keys=True)),
             )
+
+    def restart_missing(self, run_id: str, restarted_at: datetime) -> None:
+        """Set aside what was observed on targets that were not completed: they are about to be scanned again, and
+        the two attempts must not be mixed."""
+        with self._con:
+            self._con.execute(
+                "INSERT INTO target_restarts (run_id, target, after_id, restarted_at)"
+                " SELECT run_id, target, max(id), ? FROM observations WHERE run_id = ?"
+                " AND target IN (SELECT target FROM run_targets WHERE run_id = observations.run_id)"
+                " AND target NOT IN (SELECT target FROM target_completions WHERE run_id = observations.run_id)"
+                f"{_NOT_SUPERSEDED} GROUP BY target", (restarted_at.isoformat(), run_id))
 
     def complete_target(self, run_id: str, target: str, finished_at: datetime) -> None:
         """Record that every collector is done with the target, gaps included."""
@@ -197,9 +232,10 @@ class ObservationStore:
                                  (name,)).fetchone() is not None
 
     def observations(self, run_id: str) -> list[Observation]:
+        current = _NOT_SUPERSEDED if self._has_table("target_restarts") else ""  # absent from older databases
         rows = self._con.execute(
             "SELECT id, kind, key, target, source, method, observed_at, determined, weak,"
-            " attributes_json FROM observations WHERE run_id = ? ORDER BY id",
+            f" attributes_json FROM observations WHERE run_id = ?{current} ORDER BY id",
             (run_id,),
         ).fetchall()
         observations = []
@@ -235,3 +271,7 @@ class ObservationStore:
 
     def close(self) -> None:
         self._con.close()
+        if self._lock is not None:
+            # After the connection: closing any descriptor of the file drops the locks SQLite holds on it.
+            os.close(self._lock)
+            self._lock = None

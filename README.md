@@ -82,7 +82,8 @@ Un fichier invalide donne le code retour 2 et le numéro de la ligne en cause. P
 cbom scan targets.txt --db client.sqlite --output cbom.json
 ```
 
-- `--interval` : secondes entre deux cibles, de 0 à 3600 (défaut 2).
+- `--jobs` : nombre de cibles scannées en même temps, de 1 à 32 (défaut 1). Une adresse IP n'est jamais inventoriée par deux scans TLS ou SSH à la fois : plusieurs noms ou ports du même serveur passent l'un après l'autre. Le gain dépend donc du nombre de serveurs distincts. Le débit total depuis le poste augmente d'autant : en tenir compte si toutes les cibles sont derrière le même pare-feu.
+- `--interval` : secondes entre deux débuts de cible, de 0 à 3600 (défaut 2), y compris avec `--jobs`.
 - `--timeout` : délai réseau en secondes, entier de 1 à 300 (défaut 5).
 - `--target-timeout` : temps maximal en secondes pour une cible `tls`, `smtp` ou `imap`, entier de 10 à 86400 (défaut 900). Une fois écoulé, plus aucune connexion n'est ouverte vers la cible et le scan passe à la suivante. Les tests terminés sont gardés, les autres sont `undetermined` (`time limit of the target reached`). Ils sont faits du plus utile au moins utile : certificats, TLS 1.3, groupes, TLS 1.2, puis les anciennes versions. La limite est vérifiée avant chaque connexion : celle en cours se termine d'abord.
 - `--allow-private` : scanner aussi les noms qui mènent à des adresses non publiques (voir « Adresses internes »).
@@ -105,7 +106,16 @@ Les fichiers de sortie (cibles et CBOM) sont écrits à part puis renommés : ja
 
 `--output` peut aussi désigner un flux (`/dev/stdout`, `/dev/fd/N`, un tube, un terminal) : le document y est écrit directement, sans fichier intermédiaire, et la ligne de résumé passe alors sur stderr, pour `scan`, `export` et `report`. Ainsi `cbom export --db client.sqlite --output /dev/stdout > cbom.json` donne un JSON sans rien d'autre.
 
-Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Si toutes les cibles étaient déjà terminées, rien ne manque : le run est `complete`, seul le code retour signale l'arrêt. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Il n'y a pas de reprise : relancer le scan crée un nouveau run.
+Scan interrompu (Ctrl-C, ou SIGTERM) : ce qui a été collecté est conservé, le CBOM est quand même écrit, stderr affiche `scan interrupted: 12/66 targets completed` et le code retour est 130 (143 pour SIGTERM). Ce CBOM est marqué `cbom:run_status` = `incomplete` et chaque cible non terminée y figure comme composant `not-scanned`. Si toutes les cibles étaient déjà terminées, rien ne manque : le run est `complete`, seul le code retour signale l'arrêt. Un second signal arrête tout immédiatement. Après un plantage ou une coupure, `cbom export` produit le même CBOM incomplet. Relancer `cbom scan` crée un nouveau run ; `cbom resume` continue celui-ci.
+
+Reprise :
+
+```
+cbom resume --db client.sqlite --output cbom.json              # dernier run
+cbom resume --db client.sqlite --output cbom.json --run RUN_ID # run précis
+```
+
+Seules les cibles non terminées sont scannées, dans le même run et à partir du fichier de cibles enregistré avec lui. Une cible arrêtée à mi-chemin est refaite entièrement : ses anciennes observations restent dans la base, mais ne comptent plus. Les options de `scan` sont acceptées et ne sont pas enregistrées : redonner `--allow-private` si le premier scan l'utilisait. Un run complet, ou sans liste de cibles prévues (base ancienne), est refusé, de même qu'une base utilisée par un scan en cours. Le CBOM garde la date de début du run ; chaque composant porte sa propre date d'observation.
 
 ### 4. Export sans rescanner
 
@@ -153,7 +163,7 @@ Les constats du rapport, avec les mêmes règles, options et avertissements. Le 
 
 Les règles (condition, niveau, explication, action, source) sont dans `src/cbom/report/rules.py` et `src/cbom/report/findings.py`. Leur version figure en bas du rapport.
 
-Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export, report, findings et runs, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire, aucun serveur DNS configuré sur le poste, CBOM non conforme au schéma), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
+Codes retour : 0 succès, 1 échec (fichier de sortie déjà présent pour discover, base inexistante, vide ou run inconnu pour export, report, findings, runs et resume, run impossible à reprendre, base utilisée par un autre scan, fichier de cibles illisible, base illisible ou corrompue, sortie impossible à écrire, aucun serveur DNS configuré sur le poste, CBOM non conforme au schéma), 2 entrée invalide (option inconnue, manquante ou hors limites, domaine invalide, fichier de cibles incorrect, sans cible ou non UTF-8, dossier de sortie inexistant, dossier de la base inexistant pour scan, sortie qui est un dossier, dans un dossier non accessible en écriture, identique à un fichier d'entrée ou réservée à SQLite : `<base>-journal`, `-wal`, `-shm`), 130 scan interrompu par Ctrl-C, 143 par SIGTERM (CBOM écrit ; `cbom:run_status` dit s'il est complet). Une base inexistante n'est pas une erreur pour scan : il la crée.
 
 ## Lire le CBOM
 
