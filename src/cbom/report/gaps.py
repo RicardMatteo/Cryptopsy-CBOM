@@ -102,7 +102,8 @@ _CONNECTIVITY = (
     (r"STARTTLS rejected|\S*ServerRejectedOpportunisticTlsNegotiation",
      "Le serveur a refusé le passage en connexion chiffrée (STARTTLS)."),
     (r"no TLS version or cipher suite|\S*ServerTlsConfigurationNotSupported",
-     "Le serveur a été joint, mais aucune version de TLS ni suite proposée par l'outil n'a été acceptée."),
+     "Le serveur a été joint, mais il a refusé toutes les négociations TLS. Il ne sert peut-être pas ce nom, ou "
+     "n'accepte rien de ce que l'outil propose."),
     (r"time limit of the target reached", "Le temps accordé à cette cible était écoulé avant qu'une connexion TLS soit "
                                           "établie."),
     (r"connection timed out|\S*ConnectionToServerTimedOut", "Le serveur n'a pas répondu dans le délai prévu."),
