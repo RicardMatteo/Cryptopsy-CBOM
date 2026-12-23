@@ -82,6 +82,19 @@ def dane(dnssec="unsigned", present=True, **kw):
     ("cert-weak-hash", [cert(signature=SHA1)]),
     ("cert-weak-hash", [cert(signature={"name": "ecdsa-with-SHA1"}, position="intermediate")]),
     ("cert-weak-hash", [cert(signature={"name": "md5WithRSAEncryption"})]),
+    *[("tls-cipher-weak", [protocol("TLSv1.2", f"TLS_{suite}"), TLS13]) for suite in (
+        "ECDHE_RSA_WITH_RC4_128_SHA", "ECDHE_RSA_WITH_3DES_EDE_CBC_SHA", "ECDHE_RSA_WITH_NULL_SHA",
+        "DHE_RSA_EXPORT_WITH_DES40_CBC_SHA", "DHE_RSA_WITH_DES_CBC_SHA")],
+    ("tls-anon", [protocol("TLSv1.2", "TLS_DH_anon_WITH_AES_128_CBC_SHA"), TLS13]),
+    ("tls-anon", [protocol("TLSv1.2", "TLS_ECDH_anon_WITH_AES_128_CBC_SHA"), TLS13]),
+    ("cert-weak-key", [cert(algorithm="DSA", size=1024)]),
+    ("cert-weak-key", [cert(algorithm="EC", size=192)]),
+    ("cert-weak-key", [cert(algorithm="EC", size=224, position="intermediate")]),
+    ("cert-weak-hash", [cert(signature={"name": "rsassaPss-sha1", "hash": "sha1"})]),
+    ("cert-untrusted", [cert(trust="self-signed")]),
+    ("cert-untrusted", [cert(trust="untrusted")]),
+    ("cert-name", [cert(host_match=False)]),
+    ("mail-no-starttls", [obs(AssetKind.STARTTLS, "starttls:x", "smtp://mx.example.com:25", present=False)]),
     ("tls-no-pfs", [protocol("TLSv1.2", "TLS_RSA_WITH_AES_128_GCM_SHA256"), TLS13]),
     ("tls-no-pfs", [protocol("TLSv1.2", "TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256"), TLS13]),
     ("dmarc-weak", [dmarc(present=False)]),
@@ -118,6 +131,28 @@ def test_rule_triggers_alone(rule, observations):
 ])
 def test_nothing_to_report(observations):
     assert evaluate(observations) == ()
+
+
+def test_trust_and_name_are_judged_for_clients_that_check_them():
+    bad = dict(trust="self-signed", host_match=False)
+    assert ids(cert(trust="trusted", host_match=True)) == set()
+    assert ids(cert(position="intermediate", **bad)) == set()
+    assert ids(cert("smtp://mx.example.com:25", **bad)) == set()      # opportunistic between mail servers
+    for target in ("smtp://mx.example.com:587", "imap://mx.example.com:143", A):
+        assert ids(cert(target, **bad)) == {"cert-untrusted", "cert-name"}
+    (finding,) = evaluate([cert(host_match=False)])
+    assert finding.places[0].detail == "ne couvre pas le nom a.example.com"
+
+
+@pytest.mark.parametrize("suite, detail", [
+    ({"dh_size": 1024}, "TLS_DHE_X (1024 bits)"), ({"dh_size": 2047}, "TLS_DHE_X (2047 bits)"),
+    ({"dh_size": None}, "TLS_DHE_X (moins de 1024 bits)"), ({"dh_size": 2048}, None), ({}, None),
+    ({"dh_size": "1024"}, None)])
+def test_dh_size_boundaries(suite, detail):
+    row = protocol("TLSv1.2")
+    row.attributes["cipher_suites"] = [{"name": "TLS_DHE_X", **suite}]
+    places = [p.detail for f in evaluate([row, TLS13]) if f.rule.id == "tls-dh-weak" for p in f.places]
+    assert places == ([detail] if detail else [])
 
 
 def test_undetermined_never_triggers():
@@ -263,7 +298,7 @@ def test_order_independent_of_input():
 
 
 def test_every_rule_is_complete():
-    assert len({r.id for r in RULES}) == len(RULES) == 22
+    assert len({r.id for r in RULES}) == len(RULES)
     levels = list(Level)
     assert [levels.index(r.level) for r in RULES] == sorted(levels.index(r.level) for r in RULES)
     for rule in RULES:

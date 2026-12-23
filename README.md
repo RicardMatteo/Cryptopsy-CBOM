@@ -123,6 +123,7 @@ Lire le rapport :
 - **Constats** : ce qui a été vu, où, pourquoi c'est un sujet, l'action conseillée et la source publiée (ANSSI, RFC, NIST). Une mention « À confirmer » signale un élément observé avec une confiance réduite.
 - **Préparation post-quantique** : chaque service TLS ou SSH est dans une seule des trois listes (accepte l'échange hybride, ne l'accepte pas, non vérifié).
 - **Inventaire** : tout ce qui a été observé, avec ou sans constat, y compris les serveurs SSH, leurs algorithmes et leurs clés d'hôte.
+- **Certificats** : l'autorité (magasins Apple, Android, Windows, Mozilla et Java fournis avec le moteur de scan) et le nom du service sont vérifiés, sauf en SMTP sur le port 25, où le chiffrement est opportuniste et où la plupart des serveurs émetteurs ne contrôlent ni l'un ni l'autre. Une validation qui échoue pour une autre raison va dans « Non vérifié ».
 - **Non vérifié** : toujours présente. Un contrôle indéterminé ne produit jamais de constat : absence de constat ne veut pas dire absence de problème.
 
 Les textes lus sur le réseau sont affichés comme du texte, jamais interprétés, et les caractères invisibles y apparaissent sous la forme `\u202e`. Quand une cellule contient plusieurs enregistrements, chacun est sur sa ligne ; un saut de ligne à l'intérieur d'un enregistrement apparaît `\u000a`.
@@ -147,11 +148,15 @@ Toutes les propriétés ont le préfixe `cbom:`.
 | `cbom:provenance:method`, `:confidence`, `:source`, `:observed_at` | comment, avec quelle confiance, par quel collecteur et quand |
 | `cbom:asset` | `service` : service injoignable, ce n'est pas un actif crypto. `collector-error` : un collecteur a planté sur cette cible (nom : `<collecteur> on <uri>`). `not-scanned` : cible prévue mais non terminée avant l'interruption du scan (nom : l'uri) ; sans provenance, puisque rien n'a été conclu. Une cible interrompue à mi-chemin garde aussi ses observations |
 | `cbom:tls:address` | sur les versions TLS : adresse IP réellement inventoriée. Les autres adresses du même nom ne le sont pas. Absent des bases antérieures |
+| `cbom:tls:dh_size` | sur les versions TLS : suite et taille en bits des paramètres Diffie-Hellman éphémères ; `too-short` quand le moteur de scan les a refusés car trop courts. Absent des bases antérieures |
+| `cbom:starttls:present` | `false` : le serveur SMTP a répondu sans proposer STARTTLS, il ne chiffre pas. Le composant `service` reste présent, puisque rien d'autre n'a pu être inventorié |
 | `cbom:pqc` | sur les groupes d'échange de clés : `none`, `hybrid` ou `pure` |
 | `cbom:dane:dnssec` | état DNSSEC de la zone portant les TLSA : `signed`, `island` (clés sans DS chez le parent), `unsigned` ou `undetermined` |
 | `cbom:dnssec:ds_status` | `present`, `absent` ou `undetermined` |
 
 Limite : le moteur de scan ne cherche un second certificat (RSA et ECDSA sur le même service) qu'en TLS 1.2. Un serveur qui accepte TLS 1.3 mais pas TLS 1.2 ne montre que son certificat par défaut ; ce certificat porte alors `cbom:partial_gap` = `cert: other certificates of <hôte>:<port> not checked (TLS 1.2 not accepted)`. S'il est illisible, ce texte est ajouté à `cbom:undetermined_reason`.
+
+Délais TLS : un serveur qui ne répond pas à une négociation ne l'a pas refusée. Une version de TLS restée sans réponse est `undetermined` (`TLS handshake timed out for N cipher suites`), et si c'est TLS 1.3, ses groupes d'échange de clés le sont aussi. Quand seules certaines suites d'une version acceptée restent sans réponse, la version porte un `cbom:partial_gap`. Limite : le moteur de scan ne distingue pas un groupe refusé d'un groupe resté sans réponse. Un équipement qui bloque seulement les échanges post-quantiques (messages plus longs) sera donc vu comme ne les acceptant pas.
 
 Les clés DKIM non trouvées apparaissent comme un composant undetermined dont l'identifiant est `dkim:<domaine>:unknown-selectors` : seuls les sélecteurs courants sont testés, l'absence de résultat ne prouve pas l'absence de DKIM. Si la recherche d'un wildcard `*._domainkey` échoue, les clés trouvées sont gardées avec une confiance `medium` et un `cbom:partial_gap` : leur sélecteur n'est pas confirmé. Plusieurs enregistrements SPF (ou DMARC) pour un même domaine donnent un composant undetermined (`multiple v=spf1 records`) : aucune politique ne s'applique, les enregistrements trouvés sont dans `cbom:mail:record`. De même, plusieurs enregistrements DKIM différents à un même sélecteur donnent `multiple DKIM records` pour ce sélecteur, avec les enregistrements dans `cbom:dkim:record`.
 

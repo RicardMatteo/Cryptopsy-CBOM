@@ -119,7 +119,9 @@ def _key_owners(primaries: Sequence[Observation]) -> dict[str, Observation]:
 def _certificate(obs: Observation) -> list[Component]:
     attrs = obs.attributes
     sig, pub = attrs["signature_algorithm"], attrs["public_key"]
-    sig_ref, key_ref = f"algo:{sig['oid']}", f"key:sha256:{pub['spki_sha256']}"
+    # RSASSA-PSS has one OID for every hash: without it, two different algorithms would share a component.
+    sig_ref = f"algo:{sig['oid']}:{sig['hash']}" if sig.get("hash") else f"algo:{sig['oid']}"
+    key_ref = f"key:sha256:{pub['spki_sha256']}"
     cert = Component(
         type=ComponentType.CRYPTOGRAPHIC_ASSET, name=_certificate_name(obs), bom_ref=obs.key,
         crypto_properties=CryptoProperties(
@@ -164,6 +166,23 @@ def _protocol(obs: Observation) -> list[Component]:
                                for cs in attrs.get("cipher_suites", [])])))
     if attrs.get("starttls"):
         comp.properties.add(_prop("tls:starttls", attrs["starttls"]))
+    if attrs.get("address"):
+        comp.properties.add(_prop("tls:address", attrs["address"]))
+    for suite in attrs.get("cipher_suites", []):
+        if "dh_size" in suite:
+            size = "too-short" if suite["dh_size"] is None else suite["dh_size"]
+            comp.properties.add(_prop("tls:dh_size", f"{suite['name']} {size}"))
+    return [comp]
+
+
+def _starttls(obs: Observation) -> list[Component]:
+    attrs = obs.attributes
+    comp = Component(
+        type=ComponentType.CRYPTOGRAPHIC_ASSET, name=f"STARTTLS {attrs['endpoint']}", bom_ref=obs.key,
+        crypto_properties=CryptoProperties(
+            asset_type=CryptoAssetType.PROTOCOL,
+            protocol_properties=ProtocolProperties(type=ProtocolPropertiesType.TLS)))
+    comp.properties.add(_prop("starttls:present", "true" if attrs.get("present") else "false"))
     if attrs.get("address"):
         comp.properties.add(_prop("tls:address", attrs["address"]))
     return [comp]
@@ -400,6 +419,7 @@ BUILDERS: dict[AssetKind, ComponentBuilder] = {
     AssetKind.MAIL_POLICY: _mail_policy,
     AssetKind.CERTIFICATE: _certificate,
     AssetKind.PROTOCOL: _protocol,
+    AssetKind.STARTTLS: _starttls,
     AssetKind.TLS_GROUP: _tls_group,
     AssetKind.DNSSEC_ZONE: _dnssec_zone,
     AssetKind.DNSSEC_KEY: _dnssec_key,

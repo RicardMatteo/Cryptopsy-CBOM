@@ -64,13 +64,13 @@ def test_scan_then_report(tmp_path, leaf, offline, capsys):
     store.close()
 
     found = {f.rule.id for f in report.findings}
-    assert found == {"tls-no-13", "rsa-2030", "pqc-none", "dmarc-weak", "dnssec-no-ds"}
+    assert found == {"tls-no-13", "rsa-2030", "pqc-none", "dmarc-weak", "dnssec-no-ds", "cert-untrusted"}
     assert {(g.target, g.control) for g in report.gaps} == {
         (f"tls://localhost:{closed}", "Service TLS"), ("dns://example.com", "DKIM")}
     assert report.pqc.none == (f"tls://localhost:{srv.port}",)
     assert report.pqc.unknown == (f"tls://localhost:{closed}",)
     unverified = sum(c.unverified for c in report.coverage)
-    assert summary == (f"5 findings (0 high, 2 medium, 3 info), {unverified} not verified -> {html}")
+    assert summary == (f"6 findings (0 high, 3 medium, 3 info), {unverified} not verified -> {html}")
 
     text = html.read_text()
     parser = Sections()

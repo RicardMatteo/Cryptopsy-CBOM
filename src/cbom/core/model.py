@@ -22,6 +22,7 @@ class Confidence(StrEnum):
 class AssetKind(StrEnum):
     CERTIFICATE = "certificate"
     PROTOCOL = "protocol"
+    STARTTLS = "starttls"
     MAIL_POLICY = "mail-policy"
     SERVICE = "service"
     COLLECTOR_ERROR = "collector-error"

@@ -1,10 +1,12 @@
 """Turn an X.509 certificate into a CERTIFICATE observation."""
+import ipaddress
 from datetime import datetime
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import NameOID, SignatureAlgorithmOID
 
 from cbom.core.model import AssetKind, Method, Observation
 
@@ -47,15 +49,47 @@ def _signature_algorithm(cert: x509.Certificate) -> dict:
     name = getattr(oid, "_name", None)
     if not name or name == "Unknown OID":
         name = oid.dotted_string
+    if oid == SignatureAlgorithmOID.RSASSA_PSS:  # the only OID here that leaves the hash to its parameters
+        try:
+            digest = cert.signature_hash_algorithm.name
+        except (UnsupportedAlgorithm, ValueError):
+            pass  # hash unknown: the bare name claims nothing about it
+        else:
+            return {"name": f"{name}-{digest}", "oid": oid.dotted_string, "hash": digest}
     return {"name": name, "oid": oid.dotted_string}
 
 
-def _san_dns(cert: x509.Certificate) -> list[str]:
+def _san(cert: x509.Certificate, name_type: type[x509.GeneralName]) -> list:
     try:
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
     except x509.ExtensionNotFound:
         return []
-    return san.value.get_values_for_type(x509.DNSName)
+    return san.value.get_values_for_type(name_type)
+
+
+def san_dns(cert: x509.Certificate) -> list[str]:
+    return _san(cert, x509.DNSName)
+
+
+def matches_host(cert: x509.Certificate, host: str) -> bool:
+    """Whether a client asking for `host` finds it in the certificate (RFC 9525 sections 6.3 and 6.4): only the
+    SAN counts, never the CN, and a wildcard stands for exactly the leftmost label."""
+    try:
+        return ipaddress.ip_address(host) in _san(cert, x509.IPAddress)
+    except ValueError:
+        pass
+    host = host.lower()
+    parent = host.partition(".")[2]
+    accepted = {host, f"*.{parent}"} if parent else {host}
+    return any(name.lower() in accepted for name in san_dns(cert))
+
+
+def is_self_signed(cert: x509.Certificate) -> bool:
+    try:
+        cert.verify_directly_issued_by(cert)
+    except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm):
+        return False
+    return True
 
 
 def _common_name(cert: x509.Certificate) -> str | None:
@@ -73,7 +107,7 @@ def certificate_observation(cert: x509.Certificate, *, target: str, source: str,
         "serial": format(cert.serial_number, "x"),
         "not_before": cert.not_valid_before_utc.isoformat(),
         "not_after": cert.not_valid_after_utc.isoformat(),
-        "san_dns": _san_dns(cert),
+        "san_dns": san_dns(cert),
         "signature_algorithm": _signature_algorithm(cert),
         "public_key": _public_key(cert),
         "position": position,

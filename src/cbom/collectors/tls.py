@@ -1,14 +1,14 @@
 """Direct TLS endpoint inventory using sslyze."""
 import warnings
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from traceback import TracebackException
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.utils import CryptographyDeprecationWarning
-from cryptography.x509 import Certificate, DuplicateExtension, UnsupportedGeneralNameType
-from nassl.ephemeral_key_info import OpenSslGroupTypeEnum
+from cryptography.x509 import Certificate, DNSName, DuplicateExtension, UnsupportedGeneralNameType
+from nassl.ephemeral_key_info import DhEphemeralKeyInfo, OpenSslGroupTypeEnum
 from sslyze import (ProtocolWithOpportunisticTlsEnum, Scanner, ServerNetworkConfiguration,
                     ServerNetworkLocation, ServerScanRequest)
 from sslyze.errors import (
@@ -19,7 +19,8 @@ from sslyze.plugins.scan_commands import ScanCommand
 from sslyze.scanner.models import ServerConnectivityStatusEnum, ServerScanResult, ServerScanStatusEnum
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum
 
-from cbom.collectors.x509 import UnsupportedPublicKeyError, certificate_observation
+from cbom.collectors.x509 import (
+    UnsupportedPublicKeyError, certificate_observation, is_self_signed, matches_host, san_dns)
 from cbom.core.collector import CollectorContext
 from cbom.core.model import AssetKind, Method, Observation, undetermined
 from cbom.core.pacing import ScanSettings
@@ -70,10 +71,16 @@ CONNECTIVITY_REASONS: dict[str, str] = {_qualified(cls): reason for cls, reason 
     ConnectionToServerFailed: "connection failed",
 }.items()}
 
+_SSL2_ONLY = "the server only supports SSL 2.0"
+_NO_STARTTLS = "STARTTLS not offered by the server"
+
 # Same exception type, different finding: only the scanner's message tells them apart.
 _REASONS_BY_MESSAGE = (
     (_qualified(ServerTlsConfigurationNotSupported), "Server only supports SSL 2.0",
-     "the server only supports SSL 2.0"),
+     _SSL2_ONLY),
+    # Explicit for SMTP only (EHLO answer without the keyword); for IMAP a refusal has several possible causes.
+    (_qualified(ServerRejectedOpportunisticTlsNegotiation), "Server does not support STARTTLS with SMTP",
+     _NO_STARTTLS),
     (_qualified(ServerRejectedOpportunisticTlsNegotiation), "Unexpected error while performing",
      "STARTTLS negotiation failed"),
 )
@@ -115,6 +122,25 @@ def connectivity_gap(failures: Sequence[tuple[str, TracebackException | None]], 
                         f"connectivity error: {'; '.join(reasons)}", observed_at, detail="; ".join(details) or None)
 
 
+def observed_without_tls(failure: tuple[str, TracebackException | None], target: Target,
+                         observed_at: datetime) -> list[Observation]:
+    """What a server that could not be inventoried showed all the same: SSL 2.0 alone, or no STARTTLS."""
+    address, trace = failure
+    reason = _connectivity_reason(_raw_error(trace) or "")
+    endpoint = f"{target.host}:{target.port}"
+    if reason == _SSL2_ONLY:
+        kind, key = AssetKind.PROTOCOL, f"protocol:{target.uri}:SSLv2"
+        attributes = {"endpoint": endpoint, "version": "SSLv2", "address": address,
+                      "starttls": _STARTTLS_NAMES.get(STARTTLS[target.kind])}
+    elif reason == _NO_STARTTLS:
+        kind, key = AssetKind.STARTTLS, f"starttls:{target.uri}"
+        attributes = {"endpoint": endpoint, "present": False, "address": address}
+    else:
+        return []
+    return [Observation(kind=kind, key=key, target=target.uri, source=SOURCE, method=Method.DETECTED,
+                        observed_at=observed_at, attributes=attributes)]
+
+
 def _has_tls(result: ServerScanResult) -> bool:
     return (result.connectivity_status is not ServerConnectivityStatusEnum.ERROR
             and result.scan_status is ServerScanStatusEnum.COMPLETED and result.scan_result is not None)
@@ -148,11 +174,46 @@ def group_observations(attempt, target: Target, observed_at: datetime) -> list[O
     return observations
 
 
-def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Target,
-                             observed_at: datetime, *, others_unchecked: bool = False) -> list[Observation]:
+# What the verifier answers when no path leads to a root of the store. Any other failure (a missing extension,
+# a constraint) stops it before that, and does not prove that the authority is unknown.
+_NO_PATH = ("all candidates exhausted with no interior errors", "chain construction exceeds max depth")
+
+
+def chain_trust(deployment) -> tuple[str | None, str | None]:
+    """("trusted", "self-signed" or "untrusted", None), or (None, why the validation proves nothing).
+
+    The scanner validates authority, name and dates at once and reports the first failure. Names and expiry have
+    their own checks, so the chain is validated again for a name of the certificate, while it was valid."""
+    leaf = deployment.received_certificate_chain[0]
+    if any(r.was_validation_successful for r in deployment.path_validation_results):
+        return "trusted", None
+    if is_self_signed(leaf):
+        return "self-signed", None
+    name = next(iter(san_dns(leaf)), "name.invalid").replace("*", "x", 1)
+    when = min(datetime.now(UTC), leaf.not_valid_after_utc)
+    errors = []
+    for result in deployment.path_validation_results:
+        try:
+            again = result.trust_store.verify_certificate_chain(
+                deployment.received_certificate_chain_as_pem, DNSName(name), when)
+        except ValueError as exc:  # a name the verifier does not accept
+            return None, str(exc)
+        if again.was_validation_successful:
+            return "trusted", None
+        errors.append(again.validation_error.partition(" (encountered processing")[0])
+    unexplained = [e for e in errors if not e.endswith(_NO_PATH)]
+    if errors and not unexplained:
+        return "untrusted", None
+    return None, unexplained[0] if unexplained else "no trust store"
+
+
+def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Target, observed_at: datetime, *,
+                             others_unchecked: bool = False,
+                             trust: Mapping[Certificate, tuple[str | None, str | None]] = {}) -> list[Observation]:
     """One observation per distinct certificate of the endpoint, which may serve several chains (RSA and
     ECDSA); an unreadable one is a gap of its own and hides nothing else. The scanner can ask for the
-    second chain in TLS 1.2 only: without it (`others_unchecked`), the leaf says so."""
+    second chain in TLS 1.2 only: without it (`others_unchecked`), the leaf says so. `trust` gives the
+    `chain_trust` of each leaf."""
     unchecked = f"cert: other certificates of {target.host}:{target.port} not checked (TLS 1.2 not accepted)"
     positions: dict[Certificate, str] = {}
     for chain in chains:
@@ -166,8 +227,16 @@ def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Ta
         try:
             observation = certificate_observation(
                 cert, target=target.uri, source=SOURCE, position=position, observed_at=observed_at)
-            if others_unchecked and position == "leaf":
-                observation.attributes["gaps"] = [unchecked]
+            if position == "leaf":
+                observation.attributes["host_match"] = matches_host(cert, target.host)
+                gaps = [unchecked] if others_unchecked else []
+                verdict, doubt = trust.get(cert, (None, None))
+                if verdict:
+                    observation.attributes["trust"] = verdict
+                elif doubt:
+                    gaps.append(f"cert:trust: chain validation inconclusive: {doubt}")
+                if gaps:
+                    observation.attributes["gaps"] = gaps
             observations.append(observation)
         except UNREADABLE_CERTIFICATE as exc:
             reason = (f"unsupported public key type {exc.key_type} ({position} certificate)"
@@ -182,12 +251,37 @@ def certificate_observations(chains: Sequence[Sequence[Certificate]], target: Ta
     return observations
 
 
+def _handshake_timeouts(attempt) -> int:
+    """Cipher suites the scanner counts as rejected although the server never answered the handshake."""
+    return sum("timed out" in suite.error_message for suite in attempt.result.rejected_cipher_suites)
+
+
+def _timed_out(count: int) -> str:
+    return f"TLS handshake timed out for {count} cipher suites"
+
+
+# Suites whose DH parameters are chosen by the server; the other TLS_DH_ suites use the key of the certificate.
+_EPHEMERAL_DH = ("TLS_DHE_", "TLS_DH_anon_")
+
+
+def _suite(accepted) -> dict:
+    """`dh_size` is there for ephemeral DH only: None when the scanner refused the parameters as too short, the one
+    case where it reports such a suite as accepted without its key."""
+    suite = {"name": accepted.cipher_suite.name, "openssl_name": accepted.cipher_suite.openssl_name}
+    if isinstance(accepted.ephemeral_key, DhEphemeralKeyInfo):
+        suite["dh_size"] = accepted.ephemeral_key.size
+    elif accepted.ephemeral_key is None and suite["name"].startswith(_EPHEMERAL_DH):
+        suite["dh_size"] = None
+    return suite
+
+
 def _others_unchecked(scan) -> bool:
     """TLS 1.3 accepted and TLS 1.2 refused; a TLS 1.2 check that failed is a gap of its own."""
     tls12, tls13 = (getattr(scan, command.value) for command in (
         ScanCommand.TLS_1_2_CIPHER_SUITES, ScanCommand.TLS_1_3_CIPHER_SUITES))
     return (all(a.status is ScanCommandAttemptStatusEnum.COMPLETED for a in (tls12, tls13))
-            and bool(tls13.result.accepted_cipher_suites) and not tls12.result.accepted_cipher_suites)
+            and bool(tls13.result.accepted_cipher_suites) and not tls12.result.accepted_cipher_suites
+            and not _handshake_timeouts(tls12))
 
 
 def observations_from_result(result: ServerScanResult, target: Target, address: str,
@@ -204,8 +298,9 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
             "certificate could not be read by the scanner", observed_at, detail=detail))
     elif info.status is ScanCommandAttemptStatusEnum.COMPLETED:
         chains = [d.received_certificate_chain for d in info.result.certificate_deployments]
+        trust = {d.received_certificate_chain[0]: chain_trust(d) for d in info.result.certificate_deployments}
         observations.extend(certificate_observations(chains, target, observed_at,
-                                                     others_unchecked=_others_unchecked(scan)))
+                                                     others_unchecked=_others_unchecked(scan), trust=trust))
 
     starttls = _STARTTLS_NAMES.get(result.network_configuration.tls_opportunistic_encryption)
     for command, version in VERSION_COMMANDS.items():
@@ -217,21 +312,32 @@ def observations_from_result(result: ServerScanResult, target: Target, address: 
             continue
         if attempt.status is not ScanCommandAttemptStatusEnum.COMPLETED:
             continue
-        accepted = attempt.result.accepted_cipher_suites
+        accepted, timeouts = attempt.result.accepted_cipher_suites, _handshake_timeouts(attempt)
         if not accepted:
+            if timeouts:  # no answer is not a refusal
+                observations.append(undetermined(
+                    AssetKind.PROTOCOL, f"protocol:{target.uri}:{version}", target.uri, SOURCE,
+                    _timed_out(timeouts), observed_at))
             continue
+        attributes = {"endpoint": endpoint, "version": version, "cipher_suites": [_suite(a) for a in accepted],
+                      "starttls": starttls}
+        if timeouts:
+            attributes["gaps"] = [f"tls:cipher_suites: {_timed_out(timeouts)}"]
         observations.append(Observation(
             kind=AssetKind.PROTOCOL, key=f"protocol:{target.uri}:{version}",
             target=target.uri, source=SOURCE, method=Method.DETECTED, observed_at=observed_at,
-            attributes={"endpoint": endpoint, "version": version,
-                        "cipher_suites": [{"name": a.cipher_suite.name,
-                                           "openssl_name": a.cipher_suite.openssl_name}
-                                          for a in accepted],
-                        "starttls": starttls}))
+            attributes=attributes))
     for observation in observations:
         if observation.kind is AssetKind.PROTOCOL:  # the only kind that belongs to a single endpoint
             observation.attributes["address"] = address
     observations.extend(group_observations(scan.supported_groups, target, observed_at))
+    tls13 = getattr(scan, ScanCommand.TLS_1_3_CIPHER_SUITES.value)
+    if (all(a.status is ScanCommandAttemptStatusEnum.COMPLETED for a in (tls13, scan.supported_groups))
+            and not tls13.result.accepted_cipher_suites and _handshake_timeouts(tls13)):
+        # The scanner then tests the groups of TLS 1.2 only, which has no post-quantum one.
+        observations.append(undetermined(
+            AssetKind.TLS_GROUP, f"tls-group:unknown:{target.uri}", target.uri, SOURCE,
+            "TLS 1.3 handshake timed out: its key exchange groups are unknown", observed_at))
     return observations
 
 
@@ -254,7 +360,8 @@ class TlsCollector:
             failures.append((address, result.connectivity_error_trace))
             if not _never_connected(result):
                 break
-        return [connectivity_gap(failures, target, ctx.now(), untried=len(addresses) - len(failures))]
+        return [connectivity_gap(failures, target, ctx.now(), untried=len(addresses) - len(failures)),
+                *observed_without_tls(failures[-1], target, ctx.now())]
 
     def _scan(self, target: Target, address: str, settings: ScanSettings) -> ServerScanResult:
         # Given an address, the scanner never resolves the name: every connection goes to that address.

@@ -25,6 +25,9 @@ def gap(kind, key, reason="DNS error: timeout", target=DNS, source="test", detai
     ("connectivity error: connection timed out (tried 192.0.2.1); other addresses not tried: 2", "dans le délai"),
     ("connectivity error: connection refused or reset by the server (tried 192.0.2.1)", "refusé ou coupé"),
     ("connectivity error: STARTTLS rejected by the server (tried 192.0.2.1)", "a refusé le passage"),
+    ("connectivity error: STARTTLS not offered by the server (tried 192.0.2.1)", "ne propose pas STARTTLS"),
+    ("TLS handshake timed out for 5 cipher suites", "impossible de dire"),
+    ("TLS 1.3 handshake timed out: its key exchange groups are unknown", "post-quantiques"),
     ("connectivity error: STARTTLS negotiation failed (tried 192.0.2.1)", "a échoué"),
     ("connectivity error: TLS handshake timed out (tried 192.0.2.1)", "négociation TLS n'a pas abouti"),
     ("connectivity error: TLS handshake rejected by the server (tried 192.0.2.1)", "refusé la négociation TLS"),
@@ -63,6 +66,8 @@ def test_reason_families(reason, words):
 
 @pytest.mark.parametrize("entry, words", [
     ("cert: other certificates of a.example.com:443 not checked (TLS 1.2 not accepted)", "autres certificats"),
+    ("tls:cipher_suites: TLS handshake timed out for 3 cipher suites", "impossible de dire"),
+    ("cert:trust: chain validation inconclusive: odd", "si l'autorité est reconnue"),
     ("dane:dnssec: DNSSEC state of the zone could not be read", "état DNSSEC"),
     ("dane:dnssec: the records are in an unapproved zone (b.example.net)", "hors du périmètre"),
     ("dnssec:ds_status: DNS error: timeout", "requête DNS"),

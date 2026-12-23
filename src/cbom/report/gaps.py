@@ -26,6 +26,7 @@ _CONTROLS = {
     AssetKind.DNSSEC_KEY: "DNSSEC", AssetKind.DANE: "DANE", AssetKind.MAIL_POLICY: "Politique de messagerie",
     AssetKind.COLLECTOR_ERROR: "Contrôle interrompu", AssetKind.SSH_SERVER: "Version SSH",
     AssetKind.SSH_ALGORITHM: "Algorithmes SSH", AssetKind.SSH_HOST_KEY: "Clé d'hôte SSH",
+    AssetKind.STARTTLS: "STARTTLS",
 }
 _SERVICES = {"ssh": "Service SSH"}  # by kind of target; "Service TLS" otherwise
 _POLICIES = {"spf": "SPF", "dmarc": "DMARC", "mta-sts": "MTA-STS", "tls-rpt": "TLS-RPT"}
@@ -36,6 +37,12 @@ _COLLECTORS = {"dns.dane": "DANE", "dns.dnssec": "DNSSEC", "dns.dkim": "DKIM", "
 _REASONS = (
     ("DNS resolution failed", "Le nom de la cible n'a pas pu être traduit en adresse."),
     ("scan command error", "Le test a échoué avant de donner un résultat."),
+    ("TLS handshake timed out for ", "Le serveur n'a pas répondu à certaines propositions dans le délai prévu : "
+                                     "impossible de dire s'il les accepte."),
+    ("TLS 1.3 handshake timed out", "Le serveur n'a pas répondu aux propositions TLS 1.3 : ses groupes d'échange de "
+                                    "clés dans cette version, dont les post-quantiques, restent inconnus."),
+    ("chain validation inconclusive", "La vérification de la chaîne de certificats a échoué pour une raison qui ne "
+                                      "permet pas de dire si l'autorité est reconnue."),
     ("certificate could not be read", "Le certificat n'a pas pu être lu."),
     ("unreadable ", "Un certificat présenté par le service n'a pas pu être lu."),
     ("unsupported public key type", "Un certificat contient un type de clé que l'outil ne sait pas lire."),
@@ -85,6 +92,7 @@ _CONNECTIVITY = (
      "Le serveur n'accepte que SSL 2.0, et l'outil ne peut pas en inventorier le détail."),
     (r"STARTTLS negotiation failed|\S*ServerRejectedOpportunisticTlsNegotiation: .*Unexpected error while performing",
      "Le passage en connexion chiffrée (STARTTLS) a échoué."),
+    (r"STARTTLS not offered", "Le serveur ne propose pas STARTTLS : il n'y a pas de connexion TLS à inventorier."),
     (r"STARTTLS rejected|\S*ServerRejectedOpportunisticTlsNegotiation",
      "Le serveur a refusé le passage en connexion chiffrée (STARTTLS)."),
     (r"no TLS version or cipher suite|\S*ServerTlsConfigurationNotSupported",

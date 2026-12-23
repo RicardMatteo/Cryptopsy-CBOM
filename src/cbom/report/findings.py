@@ -139,12 +139,90 @@ def _cert_weak_hash(observations):
             yield _place(certificate_name(o), f"signature {name}", o)
 
 
+_MIN_CURVE_BITS = 250  # ANSSI-PG-083, RègleCourbeElliptiqueGFp.1: order of the subgroup
+
+
+def _cert_weak_key(observations):
+    for o in _known(observations, AssetKind.CERTIFICATE):
+        if _sent_root(o):
+            continue
+        key = mapping(o.attributes, "public_key") or {}
+        algorithm, size, curve = text(key, "algorithm"), number(key, "size"), text(key, "curve")
+        if algorithm == "DSA":
+            yield _place(certificate_name(o), "DSA" if size is None else f"DSA {size} bits", o)
+        elif algorithm == "EC" and size is not None and size < _MIN_CURVE_BITS:
+            yield _place(certificate_name(o), f"courbe de {size} bits" + (f" ({curve})" if curve else ""), o)
+
+
+def _judged_by_clients(observations: Sequence[Observation]) -> Iterator[Observation]:
+    """Server certificates whose clients check the name and the authority. Between mail servers (port 25)
+    encryption is opportunistic: most senders check neither, and DANE allows a self-signed certificate."""
+    for o in _known(observations, AssetKind.CERTIFICATE):
+        if text(o.attributes, "position") == "leaf" and not (
+                o.target.startswith("smtp://") and o.target.endswith(":25")):
+            yield o
+
+
+_UNTRUSTED = {"self-signed": "certificat auto-signé",
+              "untrusted": "chaîne reçue non rattachée à une autorité publique reconnue"}
+
+
+def _cert_untrusted(observations):
+    for o in _judged_by_clients(observations):
+        if (detail := _UNTRUSTED.get(text(o.attributes, "trust"))) is not None:
+            yield _place(certificate_name(o), detail, o)
+
+
+def _cert_name(observations):
+    for o in _judged_by_clients(observations):
+        if flag(o.attributes, "host_match") is False:
+            host = o.target.partition("://")[2].rpartition(":")[0]
+            yield _place(certificate_name(o), f"ne couvre pas le nom {host}", o)
+
+
+def _suite_names(o: Observation) -> set[str]:
+    return {text(suite, "name") for suite in mappings(o.attributes, "cipher_suites") or ()} - {None, ""}
+
+
+def _tls_suites(faults: frozenset[str]) -> Condition:
+    """Accepted suites whose name holds one of these words."""
+    def condition(observations):
+        for o in _known(observations, AssetKind.PROTOCOL):
+            seen = sorted(n for n in _suite_names(o) if faults & set(n.split("_")))
+            if seen:
+                yield _place(text(o.attributes, "version") or "TLS", ", ".join(seen), o)
+    return condition
+
+
+# No encryption, broken stream cipher, export keys, blocks of 64 bits (DES, triple DES, RC2, IDEA).
+_WEAK_TLS_CIPHERS = frozenset({"NULL", "RC4", "EXPORT", "EXPORT40", "DES40", "DES", "3DES", "RC2", "IDEA"})
+
+
+def _tls_dh_weak(observations):
+    for o in _known(observations, AssetKind.PROTOCOL):
+        weak = set()
+        for suite in mappings(o.attributes, "cipher_suites") or ():
+            name, size = text(suite, "name"), number(suite, "dh_size")
+            if name and "dh_size" in suite and suite["dh_size"] is None:  # refused by the scanner as too short
+                weak.add(f"{name} (moins de 1024 bits)")
+            elif name and size is not None and size < 2048:
+                weak.add(f"{name} ({size} bits)")
+        if weak:
+            yield _place(text(o.attributes, "version") or "TLS", ", ".join(sorted(weak)), o)
+
+
+def _mail_no_starttls(observations):
+    for o in _known(observations, AssetKind.STARTTLS):
+        if flag(o.attributes, "present") is False:
+            yield _place("STARTTLS", "non proposé : le service ne chiffre pas les échanges", o)
+
+
 def _tls_no_pfs(observations):
     for o in _known(observations, AssetKind.PROTOCOL):
         if (version := text(o.attributes, "version")) not in _BEFORE_TLS13:
             continue
-        names = {text(suite, "name") for suite in mappings(o.attributes, "cipher_suites") or ()} - {None, ""}
-        static = sorted(n for n in names if not {"ECDHE", "DHE"} & set(n.split("_")))
+        # Anonymous suites are ephemeral: their fault is another one, with its own rule.
+        static = sorted(n for n in _suite_names(o) if not {"ECDHE", "DHE", "anon"} & set(n.split("_")))
         if static:
             yield _place(version, ", ".join(static), o)
 
@@ -357,6 +435,13 @@ CONDITIONS: dict[str, Condition] = {
     "cert-expiring": _cert_expiring,
     "rsa-short": _rsa(0, 2047),
     "cert-weak-hash": _cert_weak_hash,
+    "cert-weak-key": _cert_weak_key,
+    "cert-untrusted": _cert_untrusted,
+    "cert-name": _cert_name,
+    "tls-cipher-weak": _tls_suites(_WEAK_TLS_CIPHERS),
+    "tls-anon": _tls_suites(frozenset({"anon"})),
+    "tls-dh-weak": _tls_dh_weak,
+    "mail-no-starttls": _mail_no_starttls,
     "tls-no-pfs": _tls_no_pfs,
     "dmarc-weak": _dmarc_weak,
     "tlsa-unsigned": _tlsa_unsigned,

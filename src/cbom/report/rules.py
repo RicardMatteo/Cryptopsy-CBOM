@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-RULES_VERSION = "2026-12-21"
+RULES_VERSION = "2026-12-23"
 
 
 class Level(StrEnum):
@@ -65,6 +65,29 @@ RULES: tuple[Rule, ...] = (
          "ou de modifier les échanges. Elles sont à proscrire, même pour d'anciens clients.",
          "Désactivez SSL 2.0 et SSL 3.0 sur les services listés.",
          (_anssi_tls("R4"), _NIST_52)),
+    Rule("tls-cipher-weak", Level.HIGH, "Chiffrement TLS faible ou absent",
+         "Le service accepte des suites sans chiffrement, à clé trop courte, fondées sur RC4 ou sur des blocs de "
+         "64 bits (DES, triple DES, RC2, IDEA). Les échanges protégés par ces suites peuvent être lus en tout ou "
+         "partie, plus ou moins facilement selon la suite.",
+         "Retirez les suites listées et ne gardez que des suites AES-GCM ou ChaCha20-Poly1305.",
+         (_anssi_tls("R9"), _anssi_crypto("RègleTailleBlocSym et RègleTailleCléSym"), _rfc(9325, "§4.1"),
+          _rfc(7465, "§2 (RC4)"))),
+    Rule("tls-anon", Level.HIGH, "Suites TLS sans authentification du serveur",
+         "Avec ces suites, le serveur ne prouve pas son identité. Un attaquant placé sur le réseau peut se faire "
+         "passer pour lui, puis lire et modifier les échanges des clients qui les acceptent.",
+         "Retirez les suites listées (notées ADH, AECDH ou aNULL dans la configuration OpenSSL).",
+         (_anssi_tls("R5"), _rfc(5246, "§F.1.1.1"))),
+    Rule("tls-dh-weak", Level.HIGH, "Paramètres Diffie-Hellman de moins de 2048 bits",
+         "Le service utilise des paramètres Diffie-Hellman trop courts pour l'échange de clés. L'attaque Logjam a "
+         "cassé des groupes de 512 bits et conduit à déconseiller ceux de 1024 bits.",
+         "Retirez les suites DHE au profit de suites ECDHE ou, à défaut, configurez un groupe d'au moins 3072 bits "
+         "(ffdhe3072).",
+         (_anssi_tls("R7–"), _anssi_crypto("RègleLogDiscretGFp.1"), _rfc(9325, "§4.5"))),
+    Rule("mail-no-starttls", Level.HIGH, "Serveur de messagerie sans chiffrement",
+         "Le serveur SMTP ne propose pas STARTTLS. Les courriels qu'il reçoit circulent en clair et peuvent être lus "
+         "ou modifiés sur le trajet.",
+         "Installez un certificat et activez STARTTLS sur le serveur listé.",
+         (_rfc(3207, "§1 et §3"),)),
     Rule("cert-expired", Level.HIGH, "Certificat expiré",
          "La date de fin de validité était dépassée au moment du scan. Les navigateurs et les applications "
          "qui vérifient le certificat refusent la connexion ou affichent une alerte.",
@@ -104,6 +127,25 @@ RULES: tuple[Rule, ...] = (
          "Demandez un nouveau certificat signé avec SHA-256 ou plus, et remplacez aussi les certificats "
          "intermédiaires concernés.",
          (_anssi_tls("R24"), _anssi_crypto("RègleHachage.1 et RègleHachage.2"))),
+    Rule("cert-weak-key", Level.HIGH, "Clé de certificat DSA ou courbe elliptique trop courte",
+         "DSA ne fait pas partie des méthodes d'authentification admises par l'ANSSI pour TLS, et une courbe "
+         "elliptique de moins de 250 bits est sous son minimum. Un attaquant qui retrouve la clé peut se faire "
+         "passer pour le service.",
+         "Demandez un nouveau certificat avec une clé sur secp256r1 ou secp384r1, ou une clé RSA d'au moins "
+         "3072 bits.",
+         (_anssi_tls("R8 et R26"), _anssi_crypto("RègleCourbeElliptiqueGFp.1"))),
+    Rule("cert-untrusted", Level.MEDIUM, "Certificat non reconnu par les clients",
+         "Le certificat est auto-signé, ou la chaîne envoyée ne mène à aucune autorité publique reconnue, par exemple "
+         "parce qu'un certificat intermédiaire manque. Les clients refusent la connexion ou affichent une alerte, "
+         "sauf si votre autorité interne y est installée.",
+         "Installez la chaîne complète d'une autorité reconnue ; si le service est réservé à des postes qui "
+         "connaissent votre autorité interne, vérifiez qu'il doit être exposé.",
+         (_anssi_tls("R34"), _rfc(5280, "§6.1"))),
+    Rule("cert-name", Level.MEDIUM, "Certificat établi pour un autre nom",
+         "Le nom du service ne figure pas parmi les noms du certificat (extension Subject Alternative Name). Les "
+         "clients qui vérifient ce nom refusent la connexion ou affichent une alerte.",
+         "Demandez un certificat qui contient ce nom ou, si le nom n'est plus utilisé, retirez-le du DNS.",
+         (_anssi_tls("R29"), _rfc(9525, "§6.3 et §6.6"))),
     Rule("tls-old", Level.MEDIUM, "TLS 1.0 ou TLS 1.1 encore accepté",
          "Ces versions reposent sur des fonctions cryptographiques dépassées (MD5 et SHA-1). Les garder expose "
          "les clients anciens ou mal configurés à une connexion moins bien protégée.",

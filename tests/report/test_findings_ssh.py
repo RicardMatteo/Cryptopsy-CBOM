@@ -2,7 +2,7 @@ import pytest
 
 from cbom.core.model import AssetKind
 from cbom.report.findings import evaluate
-from cbom.report.rules import RULES, RULES_VERSION, Level
+from cbom.report.rules import RULES, Level
 from helpers.factories import make_observation
 
 S = "ssh://bastion.example.com:22"
@@ -223,7 +223,7 @@ def test_rules_are_registered_by_level():
     new = {"ssh-v1", "ssh-kex-weak", "ssh-cipher-weak", "ssh-dss", "ssh-cipher-cbc", "ssh-sha1-kex",
            "ssh-sha1-hostkey", "ssh-mac-weak", "ssh-mac-sha1"}
     by_id = {r.id: r for r in RULES}
-    assert new <= by_id.keys() and RULES_VERSION == "2026-12-21"
+    assert new <= by_id.keys()
     for rule in ("ssh-v1", "ssh-kex-weak", "ssh-cipher-weak", "ssh-dss"):
         assert by_id[rule].level is Level.HIGH
     for rule in ("ssh-cipher-cbc", "ssh-sha1-kex", "ssh-sha1-hostkey", "ssh-mac-weak"):

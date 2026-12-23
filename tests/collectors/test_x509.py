@@ -2,7 +2,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.x509.oid import NameOID as OID
-from cbom.collectors.x509 import certificate_observation
+from cbom.collectors.x509 import certificate_observation, matches_host
 from cbom.core.model import AssetKind, Method
 from helpers.certs import make_cert
 from helpers.factories import T0
@@ -31,6 +31,25 @@ def test_ec_certificate():
     a = observe(make_cert("ec.example.test", key="ec-p256")[0]).attributes
     assert a["signature_algorithm"] == {"name": "ecdsa-with-SHA256", "oid": "1.2.840.10045.4.3.2"}
     assert (a["public_key"]["algorithm"], a["public_key"]["size"], a["public_key"]["curve"]) == ("EC", 256, "secp256r1")
+
+def test_pss_signature_names_its_hash():
+    from cryptography.hazmat.primitives.asymmetric import padding
+    cert, private = make_cert("pss.example.test")
+    signed = x509.CertificateBuilder(
+        issuer_name=cert.issuer, subject_name=cert.subject, public_key=cert.public_key(), serial_number=1,
+        not_valid_before=cert.not_valid_before_utc, not_valid_after=cert.not_valid_after_utc,
+    ).sign(private, hashes.SHA256(), rsa_padding=padding.PSS(padding.MGF1(hashes.SHA256()), 32))
+    assert observe(signed).attributes["signature_algorithm"] == {
+        "name": "rsassaPss-sha256", "oid": "1.2.840.113549.1.1.10", "hash": "sha256"}
+
+
+@pytest.mark.parametrize("host, expected", [
+    ("www.example.test", True), ("WWW.example.test", True), ("a.wild.test", True), ("a.b.wild.test", False),
+    ("wild.test", False), ("cn.example.test", False), ("example.test", False), ("127.0.0.1", False)])
+def test_host_is_looked_for_in_the_san_only(host, expected):
+    cert, _ = make_cert("cn.example.test", sans=["www.Example.test", "*.wild.test"])
+    assert matches_host(cert, host) is expected
+
 
 def test_same_certificate_has_same_key_on_any_endpoint():
     cert, _ = make_cert("shared.example.test")

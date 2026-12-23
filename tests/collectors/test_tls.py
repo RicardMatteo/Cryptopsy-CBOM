@@ -6,18 +6,24 @@ from types import SimpleNamespace
 import pytest
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import dh, ec
 from nassl.ephemeral_key_info import OpenSslGroupNameEnum as G
 from sslyze import errors
+from sslyze.plugins.certificate_info._cert_chain_analyzer import CertificateDeploymentAnalyzer
+from sslyze.plugins.certificate_info.trust_stores.trust_store_repository import TrustStoresRepository
 from sslyze.plugins.supported_groups_plugin import SupportedGroupsScanResult
 from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum, ScanCommandErrorReasonEnum
 
 from cbom.collectors.tls import (
-    TlsCollector, certificate_observations, connectivity_gap, group_observations)
+    TlsCollector, _suite, certificate_observations, chain_trust, connectivity_gap, group_observations,
+    observed_without_tls)
 from cbom.collectors.x509 import certificate_observation
 from cbom.core.pacing import ScanSettings
 from cbom.core.model import AssetKind
 from cbom.core.scope import OutOfScopeError, Target
+from cbom.net.sshclient import _P1
+from cbom.report.findings import evaluate
 from helpers.certs import make_cert, make_leaf_pem, write_pem
 from helpers.factories import T0, make_ctx
 from helpers.servers import free_port, serve
@@ -65,7 +71,41 @@ def test_starttls_endpoint(leaf, kind):
     assert [p.key for p in protos] == [f"protocol:{target.uri}:TLSv1.2"]  # kind is part of the key
 
 
-@pytest.mark.parametrize("mode", ["closed", "silent", "smtp-plain"])
+def test_no_answer_to_tls13_is_not_a_refusal(leaf):
+    with serve(*leaf, mode="tls13-mute") as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target], FAST))
+    versions = {o.key.rpartition(":")[2]: o for o in obs if o.kind is AssetKind.PROTOCOL}
+    assert versions["TLSv1.2"].determined and not versions["TLSv1.3"].determined
+    assert versions["TLSv1.3"].attributes["reason"] == "TLS handshake timed out for 5 cipher suites"
+    (groups,) = [o for o in obs if o.kind is AssetKind.TLS_GROUP and not o.determined]
+    assert groups.attributes["reason"] == "TLS 1.3 handshake timed out: its key exchange groups are unknown"
+    assert not {"tls-no-13", "pqc-none"} & {f.rule.id for f in evaluate(obs)}
+
+
+def test_size_of_the_dh_parameters_is_recorded(leaf, tmp_path):
+    params = tmp_path / "dh.pem"
+    params.write_bytes(dh.DHParameterNumbers(_P1, 2).parameters().parameter_bytes(
+        serialization.Encoding.PEM, serialization.ParameterFormat.PKCS3))
+    with serve(*leaf, dh_params=params) as srv:
+        target = Target("tls", "localhost", srv.port)
+        obs = TlsCollector().collect(target, make_ctx([target]))
+    (proto,) = [o for o in obs if o.kind is AssetKind.PROTOCOL]
+    assert {s["name"]: s.get("dh_size", "absent") for s in proto.attributes["cipher_suites"]} == {
+        "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256": "absent", "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256": 1024}
+    (finding,) = [f for f in evaluate(obs) if f.rule.id == "tls-dh-weak"]
+    assert finding.places[0].detail == "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256 (1024 bits)"
+
+
+@pytest.mark.parametrize("name, size", [
+    ("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", None), ("TLS_DH_anon_WITH_AES_128_GCM_SHA256", None),
+    ("TLS_DH_RSA_WITH_AES_128_GCM_SHA256", "absent"), ("TLS_RSA_WITH_AES_128_GCM_SHA256", "absent")])
+def test_ephemeral_dh_suite_without_a_key_had_its_parameters_refused(name, size):
+    accepted = SimpleNamespace(cipher_suite=SimpleNamespace(name=name, openssl_name="x"), ephemeral_key=None)
+    assert _suite(accepted).get("dh_size", "absent") == size
+
+
+@pytest.mark.parametrize("mode", ["closed", "silent"])
 def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
     def run(port):
         target = Target("smtp", "127.0.0.1", port)  # "localhost" would also try ::1
@@ -79,9 +119,32 @@ def test_unreachable_or_plaintext_service_is_undetermined(leaf, mode):
     assert obs[0].kind is AssetKind.SERVICE and obs[0].determined is False
     assert obs[0].key == f"service:{target.uri}"
     assert obs[0].attributes["reason"] == "connectivity error: " + {
-        "closed": "connection refused or reset by the server", "silent": "STARTTLS negotiation failed",
-        "smtp-plain": "STARTTLS rejected by the server"}[mode] + " (tried 127.0.0.1)"
+        "closed": "connection refused or reset by the server",
+        "silent": "STARTTLS negotiation failed"}[mode] + " (tried 127.0.0.1)"
     assert obs[0].attributes["detail"].startswith("sslyze.errors.") and target.uri[7:] in obs[0].attributes["detail"]
+
+
+def test_smtp_server_without_starttls_is_a_fact_and_a_gap(leaf):
+    with serve(*leaf, mode="smtp-plain") as srv:
+        target = Target("smtp", "127.0.0.1", srv.port)
+        gap, seen = TlsCollector().collect(target, make_ctx([target], FAST))
+    assert not gap.determined and gap.attributes["reason"] == (
+        "connectivity error: STARTTLS not offered by the server (tried 127.0.0.1)")
+    assert seen.kind is AssetKind.STARTTLS and seen.determined and seen.attributes["present"] is False
+    assert {f.rule.id for f in evaluate([gap, seen])} == {"mail-no-starttls"}
+
+
+def test_ssl2_only_server_is_a_fact_and_other_refusals_are_not():
+    message = "WARNING: Server only supports SSL 2.0 and is therefore affected"
+    failure = ("192.0.2.1", trace_of(errors.ServerTlsConfigurationNotSupported, message))
+    (seen,) = observed_without_tls(failure, TARGET, T0)
+    assert (seen.kind, seen.attributes["version"], seen.determined) == (AssetKind.PROTOCOL, "SSLv2", True)
+    assert {f.rule.id for f in evaluate([connectivity_gap([failure], TARGET, T0), seen])} == {"tls-ssl"}
+    for cls, text in ((errors.ServerTlsConfigurationNotSupported, PROBING_FAILED),
+                      (errors.ServerRejectedOpportunisticTlsNegotiation, "SMTP STARTTLS rejected: 454 later"),
+                      (errors.ServerRejectedOpportunisticTlsNegotiation, "IMAP START TLS was rejected")):
+        assert observed_without_tls(("192.0.2.1", trace_of(cls, text)), TARGET, T0) == []
+    assert observed_without_tls(("192.0.2.1", None), TARGET, T0) == []
 
 
 def test_unresolvable_host_is_undetermined(monkeypatch):
@@ -155,10 +218,10 @@ def test_server_that_connects_but_fails_the_handshake_is_not_bypassed(leaf, monk
     SystemResolver(monkeypatch, {"www.example.com.": ["127.0.0.1", "127.0.0.2"]})
     with serve(*leaf, mode="smtp-plain") as srv:
         target = Target("smtp", "www.example.com", srv.port)
-        (gap,) = TlsCollector().collect(target, make_ctx([target], FAST))
+        gap, _ = TlsCollector().collect(target, make_ctx([target], FAST))
     assert set(connected) == {"127.0.0.1"}
     assert gap.attributes["reason"] == (
-        "connectivity error: STARTTLS rejected by the server (tried 127.0.0.1); other addresses not tried: 1")
+        "connectivity error: STARTTLS not offered by the server (tried 127.0.0.1); other addresses not tried: 1")
 
 
 def test_unsupported_key_type_keeps_protocol_observations(leaf, monkeypatch):
@@ -309,6 +372,8 @@ PROBING_FAILED = "TLS probing failed: could not find a TLS version and cipher su
     (errors.ConnectionToServerTimedOut, "x", "connection timed out"),
     (errors.ServerRejectedConnection, "x", "connection refused or reset by the server"),
     (errors.ServerRejectedOpportunisticTlsNegotiation, "SMTP STARTTLS rejected: no", "STARTTLS rejected by the server"),
+    (errors.ServerRejectedOpportunisticTlsNegotiation, "Server does not support STARTTLS with SMTP",
+     "STARTTLS not offered by the server"),
     (errors.ServerRejectedOpportunisticTlsNegotiation, "Unexpected error while performing the SMTP EHLO handshake: x",
      "STARTTLS negotiation failed"),
     (errors.TlsHandshakeTimedOut, "x", "TLS handshake timed out"),
@@ -392,6 +457,19 @@ def test_unreadable_leaf_says_other_certificates_were_not_checked(monkeypatch):
         "unreadable intermediate certificate: bad"]
 
 
+@pytest.mark.parametrize("accepted,mute,expected", [
+    (("TLSv1.3",), ("TLSv1.2",), False), (("TLSv1.3",), ("TLSv1.1",), True)])
+def test_a_tls12_check_without_answer_is_not_a_refusal(accepted, mute, expected):
+    from cbom.collectors.tls import VERSION_COMMANDS, _others_unchecked
+    late = SimpleNamespace(error_message="Connection to server timed out during the TLS handshake")
+    scan = SimpleNamespace(**{command.value: SimpleNamespace(
+        status=ScanCommandAttemptStatusEnum.COMPLETED, result=SimpleNamespace(
+            accepted_cipher_suites=["x"] if version in accepted else [],
+            rejected_cipher_suites=[late] if version in mute else []))
+        for command, version in VERSION_COMMANDS.items()})
+    assert _others_unchecked(scan) is expected
+
+
 @pytest.mark.parametrize("accepted,failed,expected", [
     (("TLSv1.3",), (), True), (("TLSv1.3", "TLSv1.1"), (), True), (("TLSv1.3",), ("TLSv1.0",), True),
     (("TLSv1.3", "TLSv1.2"), (), False), (("TLSv1.2",), (), False), ((), (), False),
@@ -402,9 +480,65 @@ def test_other_certificates_are_unchecked_when_tls13_is_accepted_and_tls12_refus
     from cbom.collectors.tls import VERSION_COMMANDS, _others_unchecked
     from sslyze.scanner.scan_command_attempt import ScanCommandAttemptStatusEnum as Status
     scan = NS(**{command.value: NS(status=Status.ERROR, result=None) if version in failed else
-                 NS(status=Status.COMPLETED, result=NS(accepted_cipher_suites=["x"] if version in accepted else []))
+                 NS(status=Status.COMPLETED, result=NS(accepted_cipher_suites=["x"] if version in accepted else [],
+                                                       rejected_cipher_suites=[]))
                  for command, version in VERSION_COMMANDS.items()})
     assert _others_unchecked(scan) is expected
+
+
+def issued(cn, issuer, issuer_key, key, *, ca=False, aki=True):
+    from datetime import UTC, datetime, timedelta
+    now = datetime.now(UTC)
+
+    def name(value):
+        return x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, value)])
+    builder = x509.CertificateBuilder(
+        issuer_name=name(issuer), subject_name=name(cn), public_key=key.public_key(), serial_number=7,
+        not_valid_before=now - timedelta(days=9), not_valid_after=now + timedelta(days=90))
+    builder = builder.add_extension(x509.BasicConstraints(ca, None), critical=True)
+    if aki:
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False)
+    if ca:
+        builder = builder.add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False).add_extension(
+            x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+    else:
+        builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(cn)]), critical=False)
+    return builder.sign(issuer_key, hashes.SHA256())
+
+
+def deployed(host, *chain):
+    return CertificateDeploymentAnalyzer(
+        x509.DNSName(host), [c.public_bytes(serialization.Encoding.PEM).decode() for c in chain], None,
+        TrustStoresRepository.get_default().get_all_stores()).perform()
+
+
+@pytest.mark.filterwarnings("ignore:Parsed a serial number")
+def test_chain_trust_tells_an_unknown_authority_from_an_inconclusive_validation():
+    ca, middle, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(3))
+    inter = issued("inter", "root", ca, middle, ca=True)
+    leaf = issued("www.example.com", "inter", middle, key)
+    assert chain_trust(deployed("www.example.com", leaf, inter)) == ("untrusted", None)
+    assert chain_trust(deployed("www.example.com", leaf)) == ("untrusted", None)
+    # The name has its own rule: it does not decide of the authority.
+    assert chain_trust(deployed("other.example.com", leaf)) == ("untrusted", None)
+    assert chain_trust(deployed("www.example.com", make_cert("www.example.com", ["www.example.com"])[0])) == (
+        "self-signed", None)
+    verdict, doubt = chain_trust(deployed("www.example.com", issued("www.example.com", "inter", middle, key,
+                                                                   aki=False)))
+    assert verdict is None and "authorityKeyIdentifier" in doubt and "Certificate(" not in doubt
+
+
+def test_leaf_carries_its_trust_and_whether_it_covers_the_host():
+    chain = [make_cert(cn, sans=[cn], key="ec-p256")[0] for cn in ("www.example.com", "inter")]
+    leaf, inter = certificate_observations([chain], TARGET, T0, trust={chain[0]: ("untrusted", None)})
+    assert (leaf.attributes["trust"], leaf.attributes["host_match"]) == ("untrusted", True)
+    assert not {"trust", "host_match"} & set(inter.attributes)
+    (other,) = certificate_observations([[chain[1]]], TARGET, T0, trust={chain[1]: (None, "odd")}, others_unchecked=True)
+    assert other.attributes["host_match"] is False and "trust" not in other.attributes
+    assert other.partial_gaps == (unchecked(443, "www.example.com"),
+                                  "cert:trust: chain validation inconclusive: odd")
 
 
 def test_chains_of_one_endpoint_share_their_common_certificates():
